@@ -55,7 +55,7 @@ massflow.segmentation.SegmentationPipeline.run_umap_kmeans(
     tol: float = 1e-4,
     algorithm: Literal["lloyd", "elkan"] = "lloyd",
     random_state: int | None = None,
-    show: bool = True,
+    show: bool = False,
 ) -> UmapKmeansResult
 ```
 
@@ -71,7 +71,7 @@ massflow.segmentation.SegmentationPipeline.run_umap_kmeans(
   - `save_images`: whether to save UMAP and KMeans images, default `True`.
   - `save_matrix`: whether to save clustering results that can be loaded again. Available values are `"npz"`, `"zarr"`, or `None`.
   - `dpi`: resolution of saved images, default `600`.
-  - `show`: whether to display the KMeans image while running, default `True`.
+  - `show`: whether to display the KMeans image while running, default `False`.
   - For UMAP-related parameters, please see [UMAP Dimensionality Reduction and Visualization](./umap.md).
 - Output: returns `UmapKmeansResult`, which contains the spatial UMAP image, spatial KMeans image, cluster label for each pixel, and the display color corresponding to each label.
 

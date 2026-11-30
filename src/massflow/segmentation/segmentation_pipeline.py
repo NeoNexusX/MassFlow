@@ -193,7 +193,7 @@ class SegmentationPipeline:
         tol: float = 1e-4,
         algorithm: Literal["lloyd", "elkan"] = "lloyd",
         random_state: int | None = None,
-        show: bool = True,
+        show: bool = False,
     ) -> UmapKmeansResult:
         """Run UMAP/KMeans, retain its result, and clear any previous mask.
 
