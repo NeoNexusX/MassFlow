@@ -52,7 +52,7 @@ massflow.segmentation.SegmentationPipeline.run_umap_kmeans(
     tol: float = 1e-4,
     algorithm: Literal["lloyd", "elkan"] = "lloyd",
     random_state: int | None = None,
-    show: bool = True,
+    show: bool = False,
 ) -> UmapKmeansResult
 ```
 
