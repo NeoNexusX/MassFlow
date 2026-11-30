@@ -55,7 +55,7 @@ massflow.segmentation.SegmentationPipeline.run_umap_kmeans(
     tol: float = 1e-4,
     algorithm: Literal["lloyd", "elkan"] = "lloyd",
     random_state: int | None = None,
-    show: bool = True,
+    show: bool = False,
 ) -> UmapKmeansResult
 ```
 
@@ -71,7 +71,7 @@ massflow.segmentation.SegmentationPipeline.run_umap_kmeans(
   - `save_images`：是否保存 UMAP 和 KMeans 图像，默认 `True`。
   - `save_matrix`：是否保存可再次加载的聚类结果，可选 `"npz"`、`"zarr"` 或 `None`。
   - `dpi`：保存图片的分辨率，默认 `600`。
-  - `show`：是否在运行时显示 KMeans 图，默认 `True`。
+  - `show`：是否在运行时显示 KMeans 图，默认 `False`。
   - UMAP 相关参数见 [UMAP 降维与可视化](./umap.md)。
 - 输出：返回 `UmapKmeansResult`，其中包含 UMAP 空间图、KMeans 空间图、每个像素的聚类编号以及编号对应的显示颜色。
 
