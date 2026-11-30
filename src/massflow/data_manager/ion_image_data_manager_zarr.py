@@ -40,6 +40,7 @@ class IonImageDataManagerZarr(IonImageDataManager):
         metadata=None,
         shared_mz_axis: np.ndarray | None = None,
         compute_mean_spectrum: bool = False,
+        compute_rms: bool = False,
         include_spectra: bool = True,
     ) -> None:
         del merge_workers
@@ -88,6 +89,7 @@ class IonImageDataManagerZarr(IonImageDataManager):
                 temp_workers=temp_workers,
                 ion_block=self.ion_block,
                 compute_mean_spectrum=compute_mean_spectrum,
+                compute_rms=compute_rms,
                 include_spectra=include_spectra,
             )
 
@@ -136,6 +138,10 @@ class IonImageDataManagerZarr(IonImageDataManager):
     def mean_spectrum(self) -> np.ndarray | None:
         return self._require_reader().read_mean_spectrum()
 
+    @property
+    def rms(self) -> np.ndarray | None:
+        return self._require_reader().read_rms()
+
     def write_flat_batch(
         self,
         intensity_flat: np.ndarray,
@@ -168,6 +174,10 @@ class IonImageDataManagerZarr(IonImageDataManager):
         return self._require_reader().read_ion_vector(ion_idx)
 
     def get_ion_block(self, start: int, end: int) -> np.ndarray:
+        # 空区间返回 (0, n_pixels)，与其他后端及 numpy 切片语义一致
+        # （read_rows 对空区间只能给出 (0, 0)，丢失列宽）。
+        if start == end:
+            return np.empty((0, self.n_pixels), dtype=self.intensity_dtype)
         return self._require_reader().read_rows(start, end)
 
     def get_pixel_spectrum(self, pixel_idx: int) -> np.ndarray:
@@ -222,6 +232,7 @@ class IonImageDataManagerZarr(IonImageDataManager):
         merge_workers=2,
         chunk_size=1,
         compute_mean_spectrum=False,
+        compute_rms=False,
         include_spectra=True,
     ) -> "IonImageDataManagerZarr":
         meta = data_manager.ms.meta
@@ -252,6 +263,7 @@ class IonImageDataManagerZarr(IonImageDataManager):
             metadata=meta,
             shared_mz_axis=data_manager.ms.shared_mz_list,
             compute_mean_spectrum=compute_mean_spectrum,
+            compute_rms=compute_rms,
             include_spectra=include_spectra,
         )
 
@@ -271,6 +283,7 @@ class IonImageDataManagerZarr(IonImageDataManager):
         merge_workers=2,
         chunk_size=1,
         compute_mean_spectrum=False,
+        compute_rms=False,
         include_spectra=True,
     ) -> "IonImageDataManagerZarr":
         output_meta = deepcopy(data_manager.ms.meta)
@@ -296,5 +309,6 @@ class IonImageDataManagerZarr(IonImageDataManager):
             metadata=output_meta,
             shared_mz_axis=np.asarray(shared_mz_axis, dtype="<f8"),
             compute_mean_spectrum=compute_mean_spectrum,
+            compute_rms=compute_rms,
             include_spectra=include_spectra,
         )

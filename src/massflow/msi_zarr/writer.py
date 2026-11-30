@@ -5,12 +5,16 @@
 from __future__ import annotations
 
 import os
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
+from contextlib import nullcontext
 from pathlib import Path
 from typing import cast
 
 import numpy as np
 import zarr
+
+from massflow.concurrency import get_effective_budget
+from massflow.concurrency.runtime import io_executor
 
 from massflow.module.ms_meta_data_zarr import MetaDataZarr
 from massflow.msi_zarr.schema import (
@@ -52,6 +56,7 @@ class MSIZarrWriter:
         ion_block: int = 256,
         compute_mean_spectrum: bool = False,
         compute_tic: bool = False,
+        compute_rms: bool = False,
         include_spectra: bool = False,
     ) -> None:
         if row_axis not in {"pixel", "ion"}:
@@ -78,6 +83,8 @@ class MSIZarrWriter:
             compute_mean_spectrum = True
         elif row_axis == "ion" and compute_tic:
             raise ValueError("compute_tic is only supported for pixel-major output.")
+        elif row_axis == "ion" and compute_rms:
+            raise ValueError("compute_rms is only supported for pixel-major output.")
         self.path = _normalize_zarr_path(path)
         self.row_axis: ZarrRowAxis = row_axis
         self.encoding: ZarrWriteMode = encoding
@@ -92,6 +99,7 @@ class MSIZarrWriter:
         self.ion_block = max(1, int(ion_block))
         self.compute_mean_spectrum = bool(compute_mean_spectrum)
         self.compute_tic = bool(compute_tic)
+        self.compute_rms = bool(compute_rms)
         self._temp_dir = temp_dir
         self._temp_workers = max(1, int(temp_workers))
         self._root: zarr.Group | None = None
@@ -115,14 +123,15 @@ class MSIZarrWriter:
             tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
         ] = []
         self._tic_batches: list[np.ndarray] = []
+        self._rms_batches: list[np.ndarray] = []
 
     # --- Public write lifecycle ----------------------------------------------
 
     def add_spectrum(
         self,
+        mz: np.ndarray,
         intensity: np.ndarray,
         coordinates: np.ndarray | list[int] | tuple[int, ...],
-        mz: np.ndarray,
     ) -> None:
         intensity = np.asarray(intensity, dtype=self.intensity_dtype)
         mz = np.asarray(mz, dtype=self.mz_dtype)
@@ -151,8 +160,8 @@ class MSIZarrWriter:
             raise ValueError("intensity_flat, lengths, and mz_axis must be 1-D.")
         if lengths.size == 0:
             return
-        if np.any(lengths <= 0):
-            raise ValueError("Writer does not accept empty spectra.")
+        if np.any(lengths < 0):
+            raise ValueError("Spectrum lengths must be non-negative.")
         if coordinates.shape[0] != lengths.size:
             raise ValueError("coordinates row count must equal lengths size.")
         if intensity.size != int(np.sum(lengths, dtype=np.int64)):
@@ -260,6 +269,7 @@ class MSIZarrWriter:
         self._spectra_offsets = None
         self._pending_batches.clear()
         self._tic_batches.clear()
+        self._rms_batches.clear()
 
     # --- Batch ingestion ------------------------------------------------------
 
@@ -280,14 +290,7 @@ class MSIZarrWriter:
             lengths, dtype=np.int64
         )
         self._offsets.append(batch_offsets.astype("<i8", copy=False), axis=0)
-        if self.compute_tic:
-            starts = np.empty(lengths.size, dtype=np.int64)
-            starts[0] = 0
-            if lengths.size > 1:
-                np.cumsum(lengths[:-1], dtype=np.int64, out=starts[1:])
-            self._tic_batches.append(
-                np.add.reduceat(intensity.astype(np.float64), starts)
-            )
+        self._accumulate_spectrum_stats(intensity, lengths)
 
     def _write_ion_batch(
         self,
@@ -350,7 +353,7 @@ class MSIZarrWriter:
         intensity: np.ndarray,
         lengths: np.ndarray,
     ) -> None:
-        """Append one pixel-major batch to /spectra and accumulate its TIC."""
+        """Append one pixel-major batch and accumulate enabled spectrum stats."""
         self._ensure_spectra_arrays(lengths)
         assert self._spectra_intensity is not None
         assert self._spectra_offsets is not None
@@ -363,16 +366,10 @@ class MSIZarrWriter:
         self._spectra_offsets.append(
             batch_offsets.astype("<i8", copy=False), axis=0
         )
-        starts = np.empty(lengths.size, dtype=np.int64)
-        starts[0] = 0
-        if lengths.size > 1:
-            np.cumsum(lengths[:-1], dtype=np.int64, out=starts[1:])
-        self._tic_batches.append(
-            np.add.reduceat(intensity.astype(np.float64), starts)
-        )
+        self._accumulate_spectrum_stats(intensity, lengths)
 
     def _finalize_spectra(self, source_idx: np.ndarray) -> None:
-        """Compact streamed /spectra and TIC, then write stats/tic."""
+        """Compact streamed /spectra and write enabled spectrum stats."""
         if source_idx.size != self._n_input_pixels:
             self._compact_spectra_arrays(source_idx)
             tic = (
@@ -380,29 +377,31 @@ class MSIZarrWriter:
                 if self._tic_batches
                 else np.empty(0, dtype=np.float64)
             )
+            rms = (
+                np.concatenate(self._rms_batches)[source_idx]
+                if self._rms_batches
+                else np.empty(0, dtype=np.float64)
+            )
         else:
             tic = None
+            rms = None
         self._write_tic(tic)
+        self._write_rms(rms)
 
     def _compact_spectra_arrays(self, source_idx: np.ndarray) -> None:
         assert self._spectra_intensity is not None
         assert self._spectra_offsets is not None
         old_offsets = np.asarray(self._spectra_offsets[:], dtype=np.int64)
-        destination = 0
+        starts = old_offsets[source_idx]
+        lengths = old_offsets[source_idx + 1] - starts
+        total = int(lengths.sum())
         new_offsets = np.empty(source_idx.size + 1, dtype="<i8")
+        np.cumsum(lengths, out=new_offsets[1:])
         new_offsets[0] = 0
-        for output_row, source_row in enumerate(source_idx):
-            start = int(old_offsets[source_row])
-            end = int(old_offsets[source_row + 1])
-            intensity = np.asarray(self._spectra_intensity[start:end])
-            next_destination = destination + intensity.size
-            self._spectra_intensity[destination:next_destination] = intensity
-            destination = next_destination
-            new_offsets[output_row + 1] = destination
-        self._spectra_intensity.resize((destination,))
+        _compact_flat_array(self._spectra_intensity, starts, lengths, total)
         self._spectra_offsets.resize(new_offsets.shape)
         self._spectra_offsets[:] = new_offsets
-        self._spectra_total_points = destination
+        self._spectra_total_points = total
 
     # --- Pixel-major finalization --------------------------------------------
 
@@ -466,6 +465,37 @@ class MSIZarrWriter:
             overwrite=True,
         )
         self._write_tic()
+        self._write_rms()
+
+    def _accumulate_spectrum_stats(
+        self,
+        intensity: np.ndarray,
+        lengths: np.ndarray,
+    ) -> None:
+        if not self.compute_tic and not self.compute_rms:
+            return
+        starts = np.empty(lengths.size, dtype=np.int64)
+        starts[0] = 0
+        if lengths.size > 1:
+            np.cumsum(lengths[:-1], dtype=np.int64, out=starts[1:])
+        nonempty = lengths > 0
+        nonempty_starts = starts[nonempty]
+        work = intensity.astype(np.float64)
+        # Only nonempty rows have strictly increasing, in-bounds starts.
+        # Reduce each row independently so preceding spectra cannot affect it.
+        if self.compute_tic:
+            tic = np.zeros(lengths.size, dtype=np.float64)
+            if nonempty_starts.size:
+                tic[nonempty] = np.add.reduceat(work, nonempty_starts)
+            self._tic_batches.append(tic)
+        if self.compute_rms:
+            np.square(work, out=work)
+            mean_square = np.zeros(lengths.size, dtype=np.float64)
+            if nonempty_starts.size:
+                mean_square[nonempty] = (
+                    np.add.reduceat(work, nonempty_starts) / lengths[nonempty]
+                )
+            self._rms_batches.append(np.sqrt(mean_square))
 
     def _write_tic(self, tic: np.ndarray | None = None) -> None:
         if not self.compute_tic:
@@ -486,29 +516,41 @@ class MSIZarrWriter:
             }
         )
 
+    def _write_rms(self, rms: np.ndarray | None = None) -> None:
+        if not self.compute_rms:
+            return
+        assert self._root is not None
+        if rms is None:
+            rms = (
+                np.concatenate(self._rms_batches)
+                if self._rms_batches
+                else np.empty(0, dtype=np.float64)
+            )
+        stats = self._root.require_group("stats")
+        array = stats.create_array("rms", data=rms, overwrite=True)
+        array.attrs.update(
+            {
+                "source": f"/{ZARR_GROUP_SPECTRA}",
+                "reduced_axis": "mz",
+                "denominator": "spectrum_points",
+            }
+        )
+
     def _compact_pixel_arrays(self, source_idx: np.ndarray) -> None:
         assert self._intensity is not None and self._offsets is not None
         old_offsets = np.asarray(self._offsets[:], dtype=np.int64)
-        destination = 0
+        starts = old_offsets[source_idx]
+        lengths = old_offsets[source_idx + 1] - starts
+        total = int(lengths.sum())
         new_offsets = np.empty(source_idx.size + 1, dtype="<i8")
+        np.cumsum(lengths, out=new_offsets[1:])
         new_offsets[0] = 0
-        for output_row, source_row in enumerate(source_idx):
-            start = int(old_offsets[source_row])
-            end = int(old_offsets[source_row + 1])
-            intensity = np.asarray(self._intensity[start:end])
-            next_destination = destination + intensity.size
-            self._intensity[destination:next_destination] = intensity
-            if self._point_mz is not None:
-                mz = np.asarray(self._point_mz[start:end])
-                self._point_mz[destination:next_destination] = mz
-            destination = next_destination
-            new_offsets[output_row + 1] = destination
-        self._intensity.resize((destination,))
+        _compact_flat_array(self._intensity, starts, lengths, total)
         if self._point_mz is not None:
-            self._point_mz.resize((destination,))
+            _compact_flat_array(self._point_mz, starts, lengths, total)
         self._offsets.resize(new_offsets.shape)
         self._offsets[:] = new_offsets
-        self._total_points = destination
+        self._total_points = total
 
     # --- Ion-major writing ----------------------------------------------------
 
@@ -576,7 +618,8 @@ class MSIZarrWriter:
             return band
 
         starts = list(range(0, n_ions, merge_rows))
-        with ThreadPoolExecutor(max_workers=1) as executor:
+        prefetch = get_effective_budget() != 1
+        with io_executor(max_workers=1) if prefetch else nullcontext() as executor:
             future: Future[np.ndarray] | None = None
             for index, ion_start in enumerate(starts):
                 ion_end = min(n_ions, ion_start + merge_rows)
@@ -586,7 +629,7 @@ class MSIZarrWriter:
                     else future.result()
                 )
                 future = None
-                if index + 1 < len(starts):
+                if executor is not None and index + 1 < len(starts):
                     next_start = starts[index + 1]
                     next_end = min(n_ions, next_start + merge_rows)
                     future = executor.submit(assemble_band, next_start, next_end)
@@ -855,12 +898,18 @@ def _infer_encoding(
     lengths: np.ndarray,
 ) -> ZarrStorageMode | None:
     total_points = int(np.sum(lengths, dtype=np.int64))
+    nonzero = lengths[lengths > 0]
     shared_axis = bool(
-        mz_axis.size == int(lengths[0])
-        and np.all(lengths == lengths[0])
+        nonzero.size > 0
+        and mz_axis.size == int(nonzero[0])
+        and np.all(nonzero == nonzero[0])
     )
     point_axis = mz_axis.size == total_points
     if shared_axis and point_axis:
+        if nonzero.size != lengths.size:
+            # With empty rows a continuous reading would violate the
+            # equal-length contract, so processed is the only valid one.
+            return ZARR_MODE_PROCESSED
         return None
     if shared_axis:
         return ZARR_MODE_CONTINUOUS
@@ -926,6 +975,60 @@ def _ensure_xyz_coordinates(coordinates: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------------------
 
 
+def _compact_flat_array(
+    array: zarr.Array,
+    starts: np.ndarray,
+    lengths: np.ndarray,
+    total: int,
+) -> None:
+    """Compact ordered row spans using bounded, chunk-aligned block buffers."""
+    nonempty = lengths > 0
+    starts = starts[nonempty]
+    ends = starts + lengths[nonempty]
+    if starts.size == 0:
+        array.resize((0,))
+        return
+
+    # Adjacent retained rows form one copy span, without per-point indices.
+    breaks = np.flatnonzero(starts[1:] != ends[:-1]) + 1
+    run_starts = np.concatenate((starts[:1], starts[breaks]))
+    run_ends = np.concatenate((ends[breaks - 1], ends[-1:]))
+    chunk_size = int(array.chunks[0])
+    # Group chunks to amortize synchronous Zarr calls without a full-data read.
+    chunks_per_block = max(1, (16 * 1024 * 1024) // (chunk_size * array.dtype.itemsize))
+    block_points = chunk_size * chunks_per_block
+    output = np.empty(min(block_points, total), dtype=array.dtype)
+    filled = 0
+    write_start = 0
+    block_start = int(run_starts[0]) // block_points * block_points
+    values = np.asarray(array[block_start : block_start + block_points])
+
+    for start, end in zip(run_starts, run_ends):
+        position = int(start)
+        end = int(end)
+        while position < end:
+            next_block = position // block_points * block_points
+            if next_block != block_start:
+                block_start = next_block
+                values = np.asarray(array[block_start : block_start + block_points])
+            source_end = min(end, block_start + values.size)
+            while position < source_end:
+                take = min(source_end - position, output.size - filled)
+                offset = position - block_start
+                output[filled : filled + take] = values[offset : offset + take]
+                filled += take
+                position += take
+                if filled == output.size:
+                    # Source rows are ordered: writes only cover consumed data.
+                    array[write_start : write_start + filled] = output
+                    write_start += filled
+                    filled = 0
+
+    if filled:
+        array[write_start : write_start + filled] = output[:filled]
+    array.resize((total,))
+
+
 def _rows_per_chunk(
     row_points: int,
     itemsize: int,
@@ -953,7 +1056,9 @@ def _split_source_indices(
     for batch in batches:
         start = batch.global_pixel_start
         end = start + batch.n_pixels
-        selected = source_idx[(source_idx >= start) & (source_idx < end)] - start
+        left = int(np.searchsorted(source_idx, start))
+        right = int(np.searchsorted(source_idx, end))
+        selected = source_idx[left:right] - start
         selections.append(selected.astype(np.intp, copy=False))
     if sum(selection.size for selection in selections) != source_idx.size:
         raise ValueError("Coordinate selection does not match temporary batches.")

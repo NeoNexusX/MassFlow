@@ -1,11 +1,8 @@
 import logging
 import os
 import sys
-import warnings
 from logging.handlers import RotatingFileHandler
-from colorama import init, Fore, Back, Style
-
-init(autoreset=True)  # 自动重置颜色
+from colorama import AnsiToWin32, Back, Fore, Style
 
 # 日志级别映射
 LOG_LEVELS = {
@@ -98,6 +95,7 @@ class LoggerManager:
 
     def __init__(self):
         self.loggers = {}
+        self._handlers: dict[logging.Logger, tuple[logging.Handler, ...]] = {}
         self.log_dir = "logs"
         self.log_level = logging.INFO
         self.max_bytes = 1 * 1024 * 1024  # 1MB
@@ -106,7 +104,7 @@ class LoggerManager:
 
 
     def init_app(self, log_level="info", log_dir='logs'):
-        """init logger system"""
+        """Configure loggers managed by MassFlow."""
         # set logger level
         self.log_level = LOG_LEVELS.get(log_level.lower(), logging.INFO)
 
@@ -118,74 +116,31 @@ class LoggerManager:
         if not os.path.exists(self.log_dir):
             os.makedirs(self.log_dir)
 
-        # configure root logger
-        self._configure_root_logger()
+        for logger in self._handlers:
+            self._configure_logger(logger, logger.name)
 
         self.initialized = True
         self.get_logger("massflow").info(f"Logger initialized with level {log_level} and log directory '{self.log_dir}' ")
         return self
 
 
-    def _configure_root_logger(self):
-        """configure root logger"""
-        # get root logger
-        root_logger = logging.getLogger()
-        root_logger.setLevel(self.log_level)
-
-        # clear logger handlers
-        if root_logger.handlers:
-            for handler in root_logger.handlers:
-                root_logger.removeHandler(handler)
-
-        # add console handler
-        console_handler = logging.StreamHandler(sys.stdout)
-        console_handler.setLevel(self.log_level)
-        console_formatter = ColorFormatter(  # console Formatter for colors
-            '%(levelname)s%(asctime)s %(lineno)d %(name)s - %(message)s',
-            datefmt='%y-%m-%d %H:%M'
-        )
-        console_handler.setFormatter(console_formatter)
-        root_logger.addHandler(console_handler)
-
-        logging.captureWarnings(True)
-        warnings.formatwarning = custom_formatwarning
-
-        # add file handler
-        root_file_path = os.path.join(self.log_dir, "massflow.log")
-        file_handler = RotatingFileHandler(
-            root_file_path,
-            maxBytes=self.max_bytes,
-            backupCount=self.backup_count
-        )
-        file_formatter = FileFormatter(
-            '%(levelname)s%(asctime)s %(lineno)d %(name)s - %(message)s'
-        )
-        file_handler.setLevel(self.log_level)
-        file_handler.setFormatter(file_formatter)
-        root_logger.addHandler(file_handler)
-
-
     def _configure_logger(self, logger, name):
         """Configure a named logger with console and rotating file handlers."""
-        # Avoid adding duplicate handlers
-        if logger.handlers:
+        previous_handlers = self._handlers.get(logger, ())
+        if not previous_handlers and any(
+            not isinstance(handler, logging.NullHandler) for handler in logger.handlers
+        ):
             return logger
 
-        # Set base logger level
-        logger.setLevel(self.log_level)
-
-        # Prevent propagation to root logger
-        logger.propagate = False
-
         # add console handler
-        console_handler = logging.StreamHandler(sys.stdout)
+        console_stream = AnsiToWin32(sys.stdout, autoreset=True).stream
+        console_handler = logging.StreamHandler(console_stream)
         console_handler.setLevel(self.log_level)
         console_formatter = ColorFormatter(
             "%(levelname)s%(asctime)s %(lineno)d %(name)s - %(message)s",
             datefmt="%y-%m-%d %H:%M",
         )
         console_handler.setFormatter(console_formatter)
-        logger.addHandler(console_handler)
 
         # add file handler
         file_path = os.path.join(self.log_dir, f"{name}.log")
@@ -197,7 +152,16 @@ class LoggerManager:
             "%(levelname)s%(asctime)s %(lineno)d %(name)s - %(message)s"
         )
         file_handler.setFormatter(file_formatter)
+
+        for handler in previous_handlers:
+            logger.removeHandler(handler)
+            handler.close()
+
+        logger.setLevel(self.log_level)
+        logger.propagate = False
+        logger.addHandler(console_handler)
         logger.addHandler(file_handler)
+        self._handlers[logger] = (console_handler, file_handler)
 
         return logger
 
@@ -215,7 +179,7 @@ class LoggerManager:
         - file output keeps original record.name (bootstrap.xxx)
         """
         if not self.initialized:
-            raise RuntimeError("LoggerManager is not initialized. Call bootstrap.init_logging()")
+            raise RuntimeError("LoggerManager is not initialized. Call massflow.tools.logger.LOGGER_MANAGER.init_app()")
 
         group = self._logger_group(name)
 
@@ -252,31 +216,17 @@ class LoggerManager:
         # update logger level
         self.log_level = level
 
-        # update root logger level
-        root_logger = logging.getLogger()
-        root_logger.setLevel(level)
-
-        # update root handler
-        for handler in root_logger.handlers:
-            handler.setLevel(level)
-
-        # update all logger
-        for logger in self.loggers.values():
+        for logger, handlers in self._handlers.items():
             logger.setLevel(level)
-            # update all handlers for this logger
-            for handler in logger.handlers:
+            for handler in handlers:
                 handler.setLevel(level)
 
-# 创建日志管理器单例实例
+# 创建日志管理器单例实例，并在 import 时配置 massflow logger。
+# 用户无论在脚本还是 Jupyter 中调用 massflow，都无需额外初始化即可看到日志。
 LOGGER_MANAGER = LoggerManager()
-
 LOGGER_MANAGER.init_app()
 
 # 获取日志器的便捷函数
 def get_logger(name="app") -> logging.Logger:
     """Get logger by name."""
-
-    if LOGGER_MANAGER is None:
-        raise RuntimeError("LoggerManager is not initialized")
-    else:
-        return LOGGER_MANAGER.get_logger(name)
+    return LOGGER_MANAGER.get_logger(name)

@@ -31,7 +31,6 @@ class MSDataManagerZarr(MSDataManager):
         ms=None,
         target_locs=None,
         filepath=None,
-        max_threads: int = 8,
         temp_dir=None,
         mz_dtype: Any = np.float64,
         intensity_dtype: Any = np.float32,
@@ -39,6 +38,7 @@ class MSDataManagerZarr(MSDataManager):
         storage_mode: ZarrStorageMode | None = None,
         chunk_size: int = 1,
         compute_tic: bool = False,
+        compute_rms: bool = False,
     ):
         if mode not in {"r", "w"}:
             raise ValueError("mode must be 'r' or 'w'")
@@ -51,7 +51,6 @@ class MSDataManagerZarr(MSDataManager):
             ms=ms,
             target_locs=target_locs,
             filepath=filepath,
-            max_threads=max_threads,
             mz_dtype=mz_dtype,
             intensity_dtype=intensity_dtype,
             temp_dir=temp_dir,
@@ -60,6 +59,7 @@ class MSDataManagerZarr(MSDataManager):
         self._temp_dir = temp_dir
         self._chunk_size = max(1, int(chunk_size))
         self._compute_tic = bool(compute_tic)
+        self._compute_rms = bool(compute_rms)
         self.ms.meta = MetaDataZarr()
         self._storage_mode: ZarrStorageMode | None = storage_mode
         self._finalized = False
@@ -111,6 +111,7 @@ class MSDataManagerZarr(MSDataManager):
                 target_chunk_bytes=self._chunk_size * 1024 * 1024,
                 temp_dir=self._temp_dir,
                 compute_tic=self._compute_tic,
+                compute_rms=self._compute_rms,
             )
         return self._writer
 
@@ -131,6 +132,11 @@ class MSDataManagerZarr(MSDataManager):
     def tic(self) -> np.ndarray | None:
         """Return the per-pixel TIC array from stats/tic, if present."""
         return self._require_reader().read_tic()
+
+    @property
+    def rms(self) -> np.ndarray | None:
+        """Return the per-pixel RMS array from stats/rms, if present."""
+        return self._require_reader().read_rms()
 
     def preload_hook(self, *args, **kwargs):
         """Load metadata and shared m/z axis before building spectrum placeholders."""
@@ -200,13 +206,11 @@ class MSDataManagerZarr(MSDataManager):
         self,
         batch_size: int = 256,
         include_mz: bool = True,
-        max_threads: int = 0,
     ) -> Generator[tuple, Any, None]:
         """Yield matrix spectra batches from the Zarr arrays."""
         for mz_data, intensity_flat, lengths, coordinates in self.flat_generator(
             batch_size=batch_size,
             include_mz=include_mz,
-            max_threads=max_threads,
         ):
             max_len = int(np.max(lengths))
             if self.storage_mode == ZARR_MODE_CONTINUOUS:
@@ -236,7 +240,6 @@ class MSDataManagerZarr(MSDataManager):
         self,
         batch_size: int = 256,
         include_mz: bool = True,
-        max_threads: int = 0,  # max_threads 用不到
     ) -> Generator[tuple, Any, None]:
         """Yield flat spectra batches from the Zarr arrays."""
         self._open_arrays_for_read()

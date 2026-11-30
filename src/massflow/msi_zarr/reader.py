@@ -32,6 +32,7 @@ class MSIZarrReader:
         self.root: zarr.Group = zarr.open_group(self.path, mode="r")
         self._combined = False
         self._spectra_group: zarr.Group | None = None
+        self._shared_mz_cache: np.ndarray | None = None
         self._validate_structure()
 
     # --- Store metadata and dimensions ---------------------------------------
@@ -111,9 +112,12 @@ class MSIZarrReader:
         )
 
     def read_shared_mz_axis(self) -> np.ndarray:
+        """Return the cached shared m/z axis; copy it before modifying."""
         if self.shared_mz_axis is None:
             raise ValueError("This store does not have a shared m/z axis.")
-        return np.asarray(self.shared_mz_axis[:])
+        if self._shared_mz_cache is None:
+            self._shared_mz_cache = np.asarray(self.shared_mz_axis[:])
+        return self._shared_mz_cache
 
     def read_mean_spectrum(self) -> np.ndarray | None:
         if "stats" not in self.root:
@@ -131,6 +135,15 @@ class MSIZarrReader:
         if "tic" not in stats:
             return None
         array = cast(zarr.Array, stats["tic"])
+        return np.asarray(array[:])
+
+    def read_rms(self) -> np.ndarray | None:
+        if "stats" not in self.root:
+            return None
+        stats = cast(zarr.Group, self.root["stats"])
+        if "rms" not in stats:
+            return None
+        array = cast(zarr.Array, stats["rms"])
         return np.asarray(array[:])
 
     # --- Pixel-major batch access --------------------------------------------
@@ -206,8 +219,7 @@ class MSIZarrReader:
         end = _read_array_int(offsets_array, pixel_index + 1)
         intensity = np.asarray(intensity_array[start:end])
         if encoding == ZARR_MODE_CONTINUOUS:
-            assert self.shared_mz_axis is not None
-            mz = np.asarray(self.shared_mz_axis[:])
+            mz = self.read_shared_mz_axis()
         else:
             assert point_mz is not None
             mz = np.asarray(point_mz[start:end])
@@ -294,6 +306,14 @@ class MSIZarrReader:
                     raise ValueError(
                         "stats/tic must match axes/coordinates length."
                     )
+            if "rms" in stats:
+                rms = cast(zarr.Array, stats["rms"])
+                if rms.ndim != 1 or int(
+                    rms.shape[0]
+                ) != int(self.coordinates.shape[0]):
+                    raise ValueError(
+                        "stats/rms must match axes/coordinates length."
+                    )
 
     def close(self) -> None:
         """Release reader resources.
@@ -341,12 +361,37 @@ class MSIZarrReader:
     ) -> np.ndarray:
         if indices.size > 1 and bool(np.all(np.diff(indices) == 1)):
             return np.asarray(array[int(starts[0]) : int(ends[-1])])
-        return np.concatenate(
-            [
-                np.asarray(array[int(start) : int(end)])
-                for start, end in zip(starts, ends)
-            ]
-        )
+
+        lengths = ends - starts
+        output_offsets = np.concatenate(([0], np.cumsum(lengths)))
+        result = np.empty(int(output_offsets[-1]), dtype=array.dtype)
+        order = np.argsort(indices, kind="stable")
+        order = order[lengths[order] > 0]
+        if order.size == 0:
+            return result
+        sorted_starts, sorted_ends = starts[order], ends[order]
+        chunk_size = array.chunks[0]
+        chunk_start = int(sorted_starts[0]) // chunk_size * chunk_size
+        first = 0
+        # Read each touched chunk once, then scatter into the requested row order.
+        while first < order.size:
+            chunk_end = min(chunk_start + chunk_size, array.shape[0])
+            last = int(np.searchsorted(sorted_starts, chunk_end, side="left"))
+            values = np.asarray(array[chunk_start:chunk_end])
+            for position in range(first, last):
+                row = order[position]
+                start = max(int(starts[row]), chunk_start)
+                end = min(int(ends[row]), chunk_end)
+                target = int(output_offsets[row]) + start - int(starts[row])
+                result[target : target + end - start] = values[
+                    start - chunk_start : end - chunk_start
+                ]
+            first = int(np.searchsorted(sorted_ends, chunk_end, side="right"))
+            if first < order.size:
+                chunk_start = max(
+                    chunk_end, int(sorted_starts[first]) // chunk_size * chunk_size
+                )
+        return result
 
     def _normalize_row_index(self, index: int) -> int:
         index = int(index)
@@ -604,10 +649,17 @@ class MSIZarrReader:
             if stats is not None and "tic" in stats
             else None
         )
+        rms = (
+            cast(zarr.Array, stats["rms"])
+            if stats is not None and "rms" in stats
+            else None
+        )
         if mean_spectrum is not None and ZARR_GROUP_ION_IMAGE not in self.root:
             raise ValueError("stats/mean_spectrum requires an ion_image/ group.")
         if tic is not None and ZARR_GROUP_SPECTRA not in self.root:
             raise ValueError("stats/tic requires a spectra/ group.")
+        if rms is not None and ZARR_GROUP_SPECTRA not in self.root:
+            raise ValueError("stats/rms requires a spectra/ group.")
         if require_both and (mean_spectrum is None or tic is None):
             raise ValueError(
                 "combined stores require stats/mean_spectrum and stats/tic."
@@ -642,6 +694,21 @@ class MSIZarrReader:
                 raise ValueError("stats/tic attrs.source must be '/spectra'.")
             if tic.attrs.get("reduced_axis") != "mz":
                 raise ValueError("stats/tic attrs.reduced_axis must be 'mz'.")
+        if rms is not None:
+            if rms.ndim != 1 or int(rms.shape[0]) != int(
+                self.coordinates.shape[0]
+            ):
+                raise ValueError("stats/rms must match axes/coordinates length.")
+            if np.dtype(rms.dtype) != np.dtype(np.float64):
+                raise ValueError("stats/rms must be float64.")
+            if rms.attrs.get("source") != f"/{ZARR_GROUP_SPECTRA}":
+                raise ValueError("stats/rms attrs.source must be '/spectra'.")
+            if rms.attrs.get("reduced_axis") != "mz":
+                raise ValueError("stats/rms attrs.reduced_axis must be 'mz'.")
+            if rms.attrs.get("denominator") != "spectrum_points":
+                raise ValueError(
+                    "stats/rms attrs.denominator must be 'spectrum_points'."
+                )
 
 
 # ---------------------------------------------------------------------------
