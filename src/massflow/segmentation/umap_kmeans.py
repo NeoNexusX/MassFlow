@@ -33,6 +33,7 @@ from massflow.data_manager import (
     MSDataManagerZarr,
     ZARR_MODE_CONTINUOUS,
 )
+from massflow.msi_zarr.schema import single_chunk_shape
 from massflow.segmentation.segmentation_pipeline import (
     KMeansInit,
     TAB20_COLOR_NAMES,
@@ -942,14 +943,17 @@ def _save_umap_result_zarr(
         result_group = zarr.open_group(str(zarr_path), mode="w", zarr_format=3)
         overwrite = False
 
+    scaled_embedding = np.asarray(scaled_embedding)
     result_group.create_array(
         "scaled_embedding",
         data=scaled_embedding,
+        chunks=single_chunk_shape(scaled_embedding.shape),
         overwrite=overwrite,
     )
     result_group.create_array(
         "coordinates",
         data=zero_based_coordinates,
+        chunks=single_chunk_shape(zero_based_coordinates.shape),
         overwrite=overwrite,
     )
     return zarr_path
@@ -1144,9 +1148,21 @@ def plot_umap_kmeans_image(
 
     if save_matrix == "zarr":
         result_group = zarr.open_group(str(out / "umap_kmeans_result.zarr"), mode="w")
-        result_group.create_array("umap_image", data=result.umap_image)
-        result_group.create_array("kmeans_image", data=result.kmeans_image)
-        result_group.create_array("kmeans_label_image", data=result.kmeans_label_image)
+        result_group.create_array(
+            "umap_image",
+            data=result.umap_image,
+            chunks=single_chunk_shape(result.umap_image.shape),
+        )
+        result_group.create_array(
+            "kmeans_image",
+            data=result.kmeans_image,
+            chunks=single_chunk_shape(result.kmeans_image.shape),
+        )
+        result_group.create_array(
+            "kmeans_label_image",
+            data=result.kmeans_label_image,
+            chunks=single_chunk_shape(result.kmeans_label_image.shape),
+        )
         result_group.attrs["format"] = "massflow_feature_analysis"
         result_group.attrs["label_colors"] = {
             str(label): color_name for label, color_name in result.label_colors.items()

@@ -16,6 +16,7 @@ from massflow.data_manager import (
     MSDataManagerImzML,
     MSDataManagerZarr,
 )
+from massflow.msi_zarr.schema import single_chunk_shape
 from massflow.tools.funs import infer_shared_mz
 from massflow.tools.logger import get_logger
 
@@ -803,7 +804,11 @@ def plot_tic_image(
 
     if save_matrix:
         result_group = zarr.open_group(str(path.parent / "tic_result.zarr"), mode="w")
-        result_group.create_array("tic_matrix", data=image_matrix)
+        result_group.create_array(
+            "tic_matrix",
+            data=image_matrix,
+            chunks=single_chunk_shape(image_matrix.shape),
+        )
 
     logger.info(f"TIC image plotting complete. Output: {path.parent}")
 

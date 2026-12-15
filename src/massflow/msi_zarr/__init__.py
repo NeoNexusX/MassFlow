@@ -12,6 +12,7 @@ from massflow.msi_zarr.schema import (
     ZarrRowAxis,
     ZarrStorageMode,
     ZarrWriteMode,
+    single_chunk_shape,
 )
 from massflow.msi_zarr.writer import MSIZarrWriter, update_metadata_attrs
 
@@ -29,5 +30,6 @@ __all__ = [
     "ZarrRowAxis",
     "ZarrStorageMode",
     "ZarrWriteMode",
+    "single_chunk_shape",
     "update_metadata_attrs",
 ]

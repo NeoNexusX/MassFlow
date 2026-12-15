@@ -31,6 +31,7 @@ from massflow.msi_zarr.schema import (
     ZARR_FORMAT_VERSION,
     ZARR_GROUP_ION_IMAGE,
     ZARR_MODE_CONTINUOUS,
+    single_chunk_shape,
 )
 from massflow.tools.export_imzml import (
     _filter_flat_batch,
@@ -295,12 +296,18 @@ def _write_zarr_masked(
         }
     )
     axes_group = output_group.create_group("axes")
+    coords = coordinates.astype("<u4", copy=False)
     axes_group.create_array(
         "coordinates",
-        data=coordinates.astype("<u4", copy=False),
+        data=coords,
+        chunks=single_chunk_shape(coords.shape),
     )
     mz_axis = np.asarray(data_manager.mz_axis, dtype=data_manager.mz_dtype)
-    mz_array = axes_group.create_array("mz", data=mz_axis)
+    mz_array = axes_group.create_array(
+        "mz",
+        data=mz_axis,
+        chunks=single_chunk_shape(mz_axis.shape),
+    )
     mz_array.attrs["unit"] = "m/z"
     data_group = output_group.create_group(ZARR_GROUP_ION_IMAGE)
     data_group.attrs.update({"row_axis": "ion", "encoding": "continuous"})
@@ -310,9 +317,13 @@ def _write_zarr_masked(
         chunks=(max(n_pixels, chunk_points),),
         dtype=data_manager.intensity_dtype,
     )
+    offsets = (np.arange(data_manager.n_ions + 1, dtype=np.int64) * n_pixels).astype(
+        "<i8"
+    )
     data_group.create_array(
         "offsets",
-        data=(np.arange(data_manager.n_ions + 1, dtype=np.int64) * n_pixels),
+        data=offsets,
+        chunks=single_chunk_shape(offsets.shape),
     )
     # ion-only 输出的 mean_spectrum 基于筛选后的有效像素重新计算。
     mean_spectrum = np.empty(data_manager.n_ions, dtype=np.float64)
@@ -323,7 +334,11 @@ def _write_zarr_masked(
         mean_spectrum[start:end] = block.sum(axis=1, dtype=np.float64) / n_pixels
 
     stats = output_group.create_group("stats")
-    mean_array = stats.create_array("mean_spectrum", data=mean_spectrum)
+    mean_array = stats.create_array(
+        "mean_spectrum",
+        data=mean_spectrum,
+        chunks=single_chunk_shape(mean_spectrum.shape),
+    )
     mean_array.attrs.update(
         {
             "source": f"/{ZARR_GROUP_ION_IMAGE}",
