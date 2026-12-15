@@ -515,7 +515,7 @@ def test_parallel_phases_wait_for_admission(monkeypatch: pytest.MonkeyPatch) -> 
 @pytest.mark.parametrize("inherit_context", [False, True])
 def test_overlapping_async_tasks_cannot_replace_phase_runtime(inherit_context: bool) -> None:
     async def zarr_executor():
-        return asyncio.get_running_loop()._default_executor  # pylint: disable=protected-access
+        return asyncio.get_running_loop()._default_executor  # pylint: disable=protected-access # type: ignore
 
     async def run() -> None:
         owner_entered = asyncio.Event()
@@ -535,7 +535,7 @@ def test_overlapping_async_tasks_cannot_replace_phase_runtime(inherit_context: b
             if inherit_context:
                 task = asyncio.create_task(contender())
             owner_entered.set()
-            await task
+            await task # type: ignore
             assert sync(zarr_executor()) is owner_executor
             with phase("compute"):
                 assert get_status()["phase"] == "compute"

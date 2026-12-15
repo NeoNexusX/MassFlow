@@ -122,7 +122,7 @@ def export_imzml(
         mask = _normalize_mask(mask, width=width, height=height)
 
     if isinstance(source, (MSDataManagerZarr, MSDataManagerImzML)):
-        writer_mode, coordinate_base = _spectra_export_context(source, mask)
+        writer_mode, coordinate_base = _spectra_export_context(source)
         mz_dtype = np.dtype(source.mz_dtype)
         intensity_dtype = np.dtype(source.intensity_dtype)
     else:
@@ -312,8 +312,7 @@ def _write_ion_image_imzml(
 
 def _spectra_export_context(
     source: MSDataManagerZarr | MSDataManagerImzML,
-    mask: np.ndarray | None,
-) -> tuple[str, str | None]:
+) -> tuple[str, str]:
     if isinstance(source, MSDataManagerZarr):
         if source._target_indices().size == 0:  # pylint: disable=protected-access
             raise ValueError("source selection contains no spectra.")
@@ -322,11 +321,7 @@ def _spectra_export_context(
         )
         return mode, "one"
     mode = "continuous" if source.ms.meta.continuous else "processed"
-    coordinate_base = None
-    if mask is not None:
-        xy = np.asarray(source.parser.coordinates)[:, :2]
-        coordinate_base = "zero" if bool(np.any(xy == 0)) else "one"
-    return mode, coordinate_base
+    return mode, "zero" if source.source_zero_based else "one"
 
 
 def _export_spectra(
@@ -363,6 +358,9 @@ def _export_spectra(
                 )
             lengths = lengths.astype(np.int64, copy=False)
             coordinates = _prepare_imzml_coordinates(coordinates, lengths.size)
+            if coordinate_base == "zero":
+                # Direct imzML export preserves the source file's coordinate frame.
+                coordinates[:, :2] -= 1
             intensity_flat = np.asarray(intensity_flat, dtype=source.intensity_dtype)
             total_points = int(lengths.sum(dtype=np.int64))
             if intensity_flat.ndim != 1 or intensity_flat.size != total_points:
@@ -495,7 +493,7 @@ def _spatial_dimensions(data_manager: ExportSource) -> tuple[int, int]:
         if coordinates.size == 0:
             raise ValueError("cannot infer image dimensions without coordinates.")
         xy = coordinates[:, :2].astype(np.int64, copy=False)
-        zero_based = bool(np.any(xy == 0))
+        zero_based = data_manager.source_zero_based
         if width <= 0:
             width = int(xy[:, 0].max()) + int(zero_based)
         if height <= 0:

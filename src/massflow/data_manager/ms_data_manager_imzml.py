@@ -10,6 +10,7 @@ License: See LICENSE file in project root
 """
 from __future__ import annotations
 
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Generator
 
@@ -35,6 +36,9 @@ class MSDataManagerImzML(MSDataManager):
     Handles reading .imzML files, building MS objects with lazily-loaded
     spectra, optional spatial sub-region selection via `target_locs`, and
     metadata extraction into `ImzMlMetaData`.
+
+    The parser and `target_locs` use file coordinates. Loaded spectra and
+    batches use one-based X/Y coordinates and preserve the original Z.
     """
 
     def __init__(
@@ -183,6 +187,26 @@ class MSDataManagerImzML(MSDataManager):
             logger.error(f"ImzML file {self.imzml_filepath} or {self.ibd_filepath} does not exist or is empty.")
             raise FileNotFoundError(f"ImzML file {self.imzml_filepath} or {self.ibd_filepath} does not exist or is empty.")
 
+    @cached_property
+    def _source_geometry(self) -> tuple[bool, int, int]:
+        """Infer the coordinate base and minimum canvas size before spatial filtering."""
+        zero_based = False
+        max_x = max_y = 0
+        for x, y, _ in self.parser.coordinates:
+            if x == 0 or y == 0:
+                zero_based = True
+            if x > max_x:
+                max_x = x
+            if y > max_y:
+                max_y = y
+        offset = int(zero_based)
+        return zero_based, max_x + offset, max_y + offset
+
+    @property
+    def source_zero_based(self) -> bool:
+        """Whether the file uses zero-based X/Y coordinates."""
+        return self._source_geometry[0]
+
     def load_head_data(self):
         """
         Stream spectra from .imzML and add lazy SpectrumImzML placeholders into `ms`.
@@ -204,6 +228,7 @@ class MSDataManagerImzML(MSDataManager):
 
         # spectrum data load and create part  [find by coordinate]
         total_pixels = len(self.parser.coordinates)
+        zero_based = self.source_zero_based
         matched_pixels = 0
         empty_spectra = 0
         for i, c in enumerate(self.parser.coordinates):
@@ -212,6 +237,9 @@ class MSDataManagerImzML(MSDataManager):
                 matched_pixels += 1
                 if self.parser.mzLengths[i] == 0 or self.parser.intensityLengths[i] == 0:
                     empty_spectra += 1
+                if zero_based:
+                    x += 1
+                    y += 1
 
                 # Build (x,y,z)->index mapping and add SpectrumImzML placeholders
                 spectrum = SpectrumImzML(reader=self.reader,
@@ -254,7 +282,21 @@ class MSDataManagerImzML(MSDataManager):
             logger.error("ms.meta is not MetaDataImzMl; cannot populate from ImzML parser.")
             raise TypeError("ms.meta is not MetaDataImzMl; cannot populate from ImzML parser.")
 
-        self.ms.meta.populate_from_parser(self.parser)
+        meta = self.ms.meta
+        meta.populate_from_parser(self.parser)
+        zero_based, inferred_width, inferred_height = self._source_geometry
+        width = int(meta.max_count_of_pixels_x) # type: ignore
+        height = int(meta.max_count_of_pixels_y) # type: ignore
+        # Zero-based exporters may record the last pixel index instead of the count.
+        if width <= 0 or (zero_based and width < inferred_width):
+            meta.max_count_of_pixels_x = inferred_width
+        if height <= 0 or (zero_based and height < inferred_height):
+            meta.max_count_of_pixels_y = inferred_height
+        if zero_based:
+            logger.info(
+                "Converted zero-based imzML X/Y to one-based coordinates, image size %d x %d.",
+                meta.max_count_of_pixels_x, meta.max_count_of_pixels_y,
+            )
 
         logger.info("Metadata extraction completed.")
 
@@ -304,6 +346,8 @@ class MSDataManagerImzML(MSDataManager):
             np.asarray(self.ms.shared_mz_list, dtype=self.mz_dtype) if is_continuous else None
         )
         target_indices = matrix_tools.filter_target_indices(layout.coordinates, self.target_locs)
+        if self.source_zero_based:
+            layout.coordinates[:, :2] += 1
 
         return layout, is_continuous, shared_mz, target_indices
 

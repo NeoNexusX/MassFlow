@@ -294,13 +294,13 @@ def test_zarr_to_imzml_copy_meta_cross_type(tmp_path):
     source.extract_metadata()  # load on-disk metadata, as the pipeline read path does
     source.ms.meta.pixel_size_x = 25.0
     source.ms.meta.pixel_size_y = 25.0
-    source.ms.meta.instrument_model = "test instrument"
+    source.ms.meta.instrument_model = "test instrument" # type: ignore[attr-defined]
 
     with MSDataManagerImzML(filepath=str(tmp_path / "out.imzML")) as dm:
         dm.copy_meta(source)
         assert dm.ms.meta.pixel_size_x == 25.0
         assert dm.ms.meta.pixel_size_y == 25.0
-        assert dm.ms.meta.instrument_model == "test instrument"
+        assert dm.ms.meta.instrument_model == "test instrument" # type: ignore[attr-defined]
         assert dm.ms.meta.max_count_of_pixels_x == 6
         # Fields excluded by copy must not leak from the source.
         assert dm.ms.meta.processed is None
@@ -329,6 +329,48 @@ def _write_imzml_source(tmp_path, mode, coordinates=_COORDINATES):
     return path, mz, intensity, lengths
 
 
+@pytest.mark.parametrize(
+    "last_pixel, offset",
+    [((0, 1, 2), 1), ((1, 0, 2), 1), ((1, 1, 2), 0), ((4, 3, 0), 0)],
+)
+def test_imzml_read_coordinate_base(tmp_path, last_pixel, offset):
+    coordinates = [(2, 2, 1), (3, 2, 1), (4, 2, 1), (2, 3, 1), last_pixel]
+    path, *_ = _write_imzml_source(tmp_path, "processed", coordinates) # type: ignore[assignment]
+    expected = [(x + offset, y + offset, z) for x, y, z in coordinates]
+    with MSDataManagerImzML(filepath=str(path)) as source:
+        source.load_head_data()
+        assert [s.coordinate.get_tuple() for s in source.ms] == expected
+        assert source.ms.meta.mask.shape == (3 + offset, 4 + offset) # type: ignore[comparison-overlap]
+        assert all(source.ms.meta.mask[y - 1, x - 1] for x, y, _ in expected) # type: ignore[comparison-overlap]
+        for generate in (source.matrix_generator, source.flat_generator):
+            rows = [row for *_, batch in generate(batch_size=2) for row in batch]
+            np.testing.assert_array_equal(rows, expected)
+        assert source.parser.coordinates == coordinates
+
+
+@pytest.mark.parametrize("origin", [0, 1])
+@pytest.mark.parametrize("width, height", [(None, None), (None, 8), (9, None)])
+def test_imzml_preload_missing_dimensions(tmp_path, origin, width, height):
+    coordinates = [(origin, origin, 1), (2, 2, 1), (3, 2, 1), (4, 2, 1), (2, 3, 1)]
+    path, *_ = _write_imzml_source(tmp_path, "processed", coordinates) # type: ignore[assignment]
+    tree = ET.parse(path)
+    settings = tree.find(".//" + _NS + "scanSettings")
+    assert settings is not None
+    for accession, value in (("IMS:1000042", width), ("IMS:1000043", height)):
+        param = settings.find(_NS + f"cvParam[@accession='{accession}']")
+        assert param is not None
+        if value is None:
+            settings.remove(param)
+        else:
+            param.set("value", str(value))
+    tree.write(path, encoding="utf-8", xml_declaration=True)
+
+    with MSDataManagerImzML(filepath=str(path), target_locs=([2, 2], [2, 2])) as source:
+        source.preload_hook()
+        assert source.ms.meta.max_count_of_pixels_x == (width or 5 - origin)
+        assert source.ms.meta.max_count_of_pixels_y == (height or 4 - origin)
+
+
 @pytest.mark.parametrize("mode", ["continuous", "processed"])
 @pytest.mark.parametrize("masked", [False, True])
 def test_imzml_export_and_whole_file_coordinate_base(tmp_path, mode, masked):
@@ -340,12 +382,11 @@ def test_imzml_export_and_whole_file_coordinate_base(tmp_path, mode, masked):
         filepath=str(source_path), target_locs=([1, 1], [2, 2])
     ) as source:
         source.preload_hook()
+        assert source.ms.meta.max_count_of_pixels_x == 3
+        assert source.ms.meta.max_count_of_pixels_y == 3
         mask = None
         indices = np.array([1, 2, 3, 4])
         if masked:
-            # Source writer reports maxima for a zero-based file; set its canvas explicitly.
-            source.ms.meta.max_count_of_pixels_x = 3
-            source.ms.meta.max_count_of_pixels_y = 3
             mask = np.zeros((3, 3), dtype=bool)
             mask[1, 2] = mask[2, 2] = True
             indices = np.array([2, 4])
