@@ -45,7 +45,9 @@ massflow.segmentation.SegmentationPipeline.run_umap_kmeans(
     spread: float = 1.0,
     n_epochs: int | None = None,
     learning_rate: float = 1.0,
-    umap_init: str | np.ndarray = "spectral",
+    umap_init: str | np.ndarray = "recursive",
+    umap_compatibility_layout: bool = False,
+    umap_anchor_sample_size: int = 4096,
     repulsion_strength: float = 1.0,
     negative_sample_rate: int = 5,
     n_clusters: int = 10,
@@ -390,7 +392,7 @@ When processing a new dataset for the first time, `remove_clusters()` is recomme
 - Before running `remove_clusters()`, `remove_background()`, or `keep_clusters()`, you must first run `run_umap_kmeans()` or load an existing `UmapKmeansResult`.
 - A region mask must be generated before `apply_region_mask()`.
 - The mask shape passed to `apply_region_mask()` must match the spatial dimensions of the data. If the mask retains no pixels, a `ValueError` is raised.
-- The current UMAP/KMeans implementation supports continuous-spectrum `MSDataManagerZarr`, imZML, and ion-image Binary/H5/Zarr data managers.
+- UMAP/KMeans accepts only `MSDataManagerImzML` or `MSDataManagerZarr` with a shared m/z axis. Passing an ion-image manager raises `TypeError`. To cluster preprocessed spectra, use `output_format="spectra_zarr"` during preprocessing.
 
 ## References
 

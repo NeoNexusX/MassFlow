@@ -45,7 +45,9 @@ massflow.segmentation.SegmentationPipeline.run_umap_kmeans(
     spread: float = 1.0,
     n_epochs: int | None = None,
     learning_rate: float = 1.0,
-    umap_init: str | np.ndarray = "spectral",
+    umap_init: str | np.ndarray = "recursive",
+    umap_compatibility_layout: bool = False,
+    umap_anchor_sample_size: int = 4096,
     repulsion_strength: float = 1.0,
     negative_sample_rate: int = 5,
     n_clusters: int = 10,
@@ -394,7 +396,7 @@ n_clusters=10
 - 在执行 `remove_clusters()`、`remove_background()` 或 `keep_clusters()` 之前，必须先运行 `run_umap_kmeans()` 或加载已有的 `UmapKmeansResult`。
 - 在执行 `apply_region_mask()` 之前，必须先生成区域掩码。
 - `apply_region_mask()` 的掩码形状必须与数据的空间尺寸一致；如果掩码没有保留任何像素，会抛出 `ValueError`。
-- 当前 UMAP/KMeans 不直接支持 `MSDataManagerZarr`（spectra Zarr）；支持的是 imZML 和 ion-image Binary/H5/Zarr 数据管理器。
+- UMAP/KMeans 仅接受具有共享 m/z 轴的 `MSDataManagerImzML` 或 `MSDataManagerZarr`。传入离子图数据管理器会抛出 `TypeError`。预处理后需要聚类时，请使用 `output_format="spectra_zarr"` 保存光谱。
 
 ## 参考
 

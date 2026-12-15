@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from importlib.metadata import version
 from pathlib import Path
 from time import perf_counter
 from typing import Any, Iterator, Literal
@@ -11,22 +12,23 @@ from typing import Any, Iterator, Literal
 import matplotlib
 import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
+import numba
 import numpy as np
-import umap
 import zarr
+from pynndescent import NNDescent
 from sklearn.cluster import KMeans
 from sklearn.preprocessing import MinMaxScaler
+from threadpoolctl import threadpool_info
+from umap.umap_ import UMAP
 
 from massflow.concurrency import (
     get_allocation,
+    get_status,
     phase,
     resolve_compute_workers,
 )
 
 from massflow.data_manager import (
-    IonImageDataManagerBinary,
-    IonImageDataManagerH5,
-    IonImageDataManagerZarr,
     MSDataManagerImzML,
     MSDataManagerZarr,
     ZARR_MODE_CONTINUOUS,
@@ -42,14 +44,16 @@ from massflow.tools.read_matrix import filter_target_indices
 logger = get_logger("massflow.segmentation.feature_analysis")
 
 
-def _nan_to_num_inplace_chunks(matrix: np.ndarray, row_chunk_size: int = 128) -> np.ndarray:
-    """Replace NaN/Inf values in-place without one large temporary mask."""
-    if matrix.ndim <= 1:
-        np.nan_to_num(matrix, copy=False)
-        return matrix
-
+def _sanitize_spectra(matrix: np.ndarray, row_chunk_size: int = 128) -> np.ndarray:
+    """Zero non-finite intensities before filtering empty spectra."""
     for row_start in range(0, matrix.shape[0], row_chunk_size):
-        np.nan_to_num(matrix[row_start:row_start + row_chunk_size], copy=False)
+        rows = slice(row_start, row_start + row_chunk_size)
+        if np.isfinite(matrix[rows]).all():
+            continue
+        # 连续读取 .ibd 时可能返回只读视图，仅在需要清洗时复制当前批次。
+        if not matrix.flags.writeable:
+            matrix = matrix.copy()
+        np.nan_to_num(matrix[rows], copy=False, nan=0.0, posinf=0.0, neginf=0.0)
     return matrix
 
 
@@ -58,22 +62,42 @@ def _nan_to_num_inplace_chunks(matrix: np.ndarray, row_chunk_size: int = 128) ->
 # ---------------------------------------------------------------------------
 
 # --- UMAP ------------------------------------------------------------------
-def enable_umap_parallel_transform(reducer: umap.UMAP) -> None:
-    """Monkey-patch UMAP reducer to enable parallel batch transforms."""
-    index = getattr(reducer, "_knn_search_index", None) # pylint: disable=protected-access
-    if index is None:
-        raise ValueError("UMAP transform requires at least two fitted samples.")
-    index.parallel_batch_queries = True # type: ignore
+class _FullFitUMAP(UMAP):
+    """Discard the query index once UMAP has constructed the fuzzy graph."""
 
-    for attr in ("_search_function", "_deheap_function", "_rerank_function"):
-        if hasattr(index, attr):
-            delattr(index, attr)
+    def _fit_embed_data(self, X, n_epochs, init, random_state, **kwargs):
+        # UMAP 0.6.0 在模糊近邻图构建完成后、嵌入初始化前调用此方法。
+        # 全量拟合无需再调用 transform，此时释放索引可降低初始化和优化阶段的内存占用，
+        # 同时保留 UMAP 原生的参数校验、近邻搜索和随机数生成顺序。
+        # 升级 UMAP 时需复核此方法的调用时机，并确认后续拟合步骤不依赖
+        # 内部属性 _knn_search_index。
+        self._knn_search_index = None
+        if self.verbose:
+            logger.info("UMAP full fit released the search index before initialization.")
+        return super()._fit_embed_data(X, n_epochs, init, random_state, **kwargs)
 
-    index.prepare() # type: ignore
+
+def _prepare_umap_transform(reducer: UMAP, query_rows: int) -> None:
+    """Configure the fresh PyNNDescent index once, just before the first query."""
+    index = reducer._knn_search_index  # pylint: disable=protected-access
+    if isinstance(index, NNDescent):
+        index.parallel_batch_queries = (
+            reducer.random_state is None and query_rows > 1 and numba.get_num_threads() > 1
+        )
+        # The fitted graph is complete. Diversify in place and drop construction data.
+        index.compressed = True
+        started = perf_counter()
+        index.prepare()
+        if index.verbose:
+            logger.info(
+                "UMAP query index prepared in %.2fs parallel_batch_queries=%s compressed=%s",
+                perf_counter() - started, index.parallel_batch_queries, index.compressed,
+            )
 
 
 def _create_umap_reducer(
     *,
+    full_fit: bool,
     n_components: int,
     metric: str,
     n_neighbors: int,
@@ -82,17 +106,34 @@ def _create_umap_reducer(
     n_epochs: int | None,
     learning_rate: float,
     umap_init: str | np.ndarray,
+    umap_compatibility_layout: bool,
+    umap_anchor_sample_size: int,
+    umap_verbose: bool,
     repulsion_strength: float,
     negative_sample_rate: int,
     random_state: int | None,
-) -> umap.UMAP:
+) -> UMAP:
     """Create the UMAP reducer used by feature analysis."""
+    recursive_init_kwds = None
+    if isinstance(umap_init, str) and (
+        umap_init == "recursive" or (umap_init == "auto" and not umap_compatibility_layout)
+    ):
+        if (
+            isinstance(umap_anchor_sample_size, bool)
+            or not isinstance(umap_anchor_sample_size, (int, np.integer))
+            or umap_anchor_sample_size < 1
+        ):
+            raise ValueError("umap_anchor_sample_size must be a positive integer.")
+        recursive_init_kwds = {"anchor_sample_size": umap_anchor_sample_size}
+
     # -1 keeps UMAP's own default (use the calling thread's numba mask); a
     # positive allocation is applied by UMAP itself during fit.
     umap_jobs = get_allocation("compute", default=-1)
     if umap_jobs > 0:
         umap_jobs = resolve_compute_workers(umap_jobs)
-    return umap.UMAP(
+    reducer_type = _FullFitUMAP if full_fit else UMAP
+    return reducer_type(
+        compatibility_layout=umap_compatibility_layout,
         metric=metric,
         output_metric="euclidean",
         n_components=n_components,
@@ -103,17 +144,45 @@ def _create_umap_reducer(
         learning_rate=learning_rate,
         # UMAP validates ndarray initial coordinates as well as method names.
         init=umap_init,  # pyright: ignore[reportArgumentType]
+        recursive_init_kwds=recursive_init_kwds,
         repulsion_strength=repulsion_strength,
         negative_sample_rate=negative_sample_rate,
         random_state=random_state,
         n_jobs=umap_jobs,
+        verbose=umap_verbose,
         force_approximation_algorithm=True,
+    )
+
+
+def _log_umap_fit(reducer: UMAP, matrix: np.ndarray) -> None:
+    """Report the calling thread's limits inside the active UMAP phase."""
+    packages = ("umap-learn", "pynndescent", "numba", "numpy", "scipy", "scikit-learn", "threadpoolctl")
+    logger.info("UMAP dependencies %s", " ".join(f"{name}={version(name)}" for name in packages))
+    status = get_status()
+    logger.info(
+        "UMAP thread limits budget=%s effective_budget=%s compute=%s requested_n_jobs=%s "
+        "numba_threads=%s numba_max=%s threading_layer=%s native_pools=%s",
+        status["budget"], status["effective_budget"], get_allocation("compute"), reducer.n_jobs,
+        numba.get_num_threads(),
+        numba.config.NUMBA_NUM_THREADS,  # type: ignore[attr-defined]  # pylint: disable=no-member
+        numba.threading_layer(),
+        [(pool["user_api"], pool["prefix"], pool["num_threads"]) for pool in threadpool_info()],
+    )
+    init = reducer.init
+    logger.info(
+        "UMAP fit shape=%s dtype=%s matrix_mib=%.2f metric=%s n_neighbors=%s n_components=%s "
+        "init=%s compatibility_layout=%s recursive_init_kwds=%s random_state=%s n_epochs=%s "
+        "force_approximation_algorithm=%s verbose=%s",
+        matrix.shape, matrix.dtype, matrix.nbytes / 2**20, reducer.metric, reducer.n_neighbors,
+        reducer.n_components, f"array{init.shape}" if isinstance(init, np.ndarray) else init,
+        reducer.compatibility_layout, reducer.recursive_init_kwds, reducer.random_state, reducer.n_epochs,
+        reducer.force_approximation_algorithm, reducer.verbose,
     )
 
 
 @phase("umap")
 def compute_streaming_umap_embeddings(
-    data_manager: Any,
+    data_manager: MSDataManagerImzML | MSDataManagerZarr,
     *,
     n_components: int = 3,
     metric: str = "cosine",
@@ -122,7 +191,10 @@ def compute_streaming_umap_embeddings(
     spread: float = 1.0,
     n_epochs: int | None = None,
     learning_rate: float = 1.0,
-    umap_init: str | np.ndarray = "spectral",
+    umap_init: str | np.ndarray = "recursive",
+    umap_compatibility_layout: bool = False,
+    umap_anchor_sample_size: int = 4096,
+    umap_verbose: bool = False,
     repulsion_strength: float = 1.0,
     negative_sample_rate: int = 5,
     random_state: int | None = None,
@@ -133,8 +205,21 @@ def compute_streaming_umap_embeddings(
 
     ``n_epochs=None`` lets UMAP choose the training length. An array passed as
     ``umap_init`` supplies one initial embedding vector per fitted row.
+    ``umap_compatibility_layout=True`` selects legacy layout settings. Pair it with
+    ``umap_init="spectral"`` to use the previous initialization method as well.
+    ``umap_anchor_sample_size`` caps the fitted rows used for recursive PCA initialization.
+    ``umap_verbose`` logs runtime settings and enables native fit progress.
     """
+    if not isinstance(data_manager, (MSDataManagerImzML, MSDataManagerZarr)):
+        raise TypeError(
+            "UMAP requires MSDataManagerImzML or MSDataManagerZarr. "
+            "Use output_format='spectra_zarr' for preprocessing."
+        )
+    if not _is_continuous(data_manager):
+        raise ValueError("Data must have a continuous/shared m/z axis for UMAP/KMeans analysis.")
+
     reducer = _create_umap_reducer(
+        full_fit=sample_ratio == 1.0,
         n_components=n_components,
         metric=metric,
         n_neighbors=n_neighbors,
@@ -143,11 +228,13 @@ def compute_streaming_umap_embeddings(
         n_epochs=n_epochs,
         learning_rate=learning_rate,
         umap_init=umap_init,
+        umap_compatibility_layout=umap_compatibility_layout,
+        umap_anchor_sample_size=umap_anchor_sample_size,
+        umap_verbose=umap_verbose,
         repulsion_strength=repulsion_strength,
         negative_sample_rate=negative_sample_rate,
         random_state=random_state,
     )
-    spectra_input = isinstance(data_manager, (MSDataManagerImzML, MSDataManagerZarr))
     read_started = perf_counter()
     sample_matrix, full_coordinates, sample_indices = _read_umap_sample_matrix(
         data_manager,
@@ -155,161 +242,67 @@ def compute_streaming_umap_embeddings(
         random_state=random_state,
     )
 
-    sample_matrix = _nan_to_num_inplace_chunks(sample_matrix)
-    if spectra_input:
-        logger.info(f"UMAP input preparation took {perf_counter() - read_started:.2f}s.")
+    logger.info(f"UMAP input preparation took {perf_counter() - read_started:.2f}s.")
     logger.info(
         f"Streaming UMAP fit: sample_ratio={sample_ratio}, "
         f"sample_matrix shape={sample_matrix.shape}"
     )
     if sample_matrix.shape[0] < 2:
         raise ValueError("UMAP transform requires at least two non-zero fitted samples.")
+    if umap_verbose:
+        _log_umap_fit(reducer, sample_matrix)
     fit_started = perf_counter()
-    reducer.fit(sample_matrix)
-    if spectra_input:
-        logger.info(f"UMAP fit took {perf_counter() - fit_started:.2f}s.")
-    if sample_ratio == 1.0:
-        if spectra_input:
-            embeddings = reducer.embedding_.astype(np.float32, copy=False)
-        else:
-            embeddings = reducer.transform(sample_matrix).astype(np.float32, copy=False) # type: ignore
-        coordinates = full_coordinates
-        del sample_matrix
-        return _finalize_umap_embeddings(data_manager, embeddings, coordinates) # type: ignore
+    # Spectra are already finite. UMAP uses the same flag for user-supplied initial coordinates.
+    reducer.fit(sample_matrix, ensure_all_finite=isinstance(umap_init, np.ndarray))
     del sample_matrix
+    logger.info(f"UMAP fit took {perf_counter() - fit_started:.2f}s.")
+    if umap_verbose:
+        logger.info("UMAP fit completed n_jobs=%s", reducer.n_jobs)
+    if sample_indices is None:
+        embeddings = np.asarray(reducer.embedding_, dtype=np.float32)
+        del reducer
+        return _finalize_umap_embeddings(embeddings, full_coordinates)
 
     transform_started = perf_counter()
-    if random_state is None and sample_indices is None:
-        enable_umap_parallel_transform(reducer)
-
-    embeddings, coordinates = _transform_umap_batches(
-        data_manager,
-        reducer,
-        batch_size=transform_batch_size,
-        sample_indices=sample_indices,
+    if umap_verbose:
+        # Keep MassFlow's batch progress instead of printing an epoch bar per query.
+        reducer.set_params(verbose=False, tqdm_kwds={"disable": True})
+        logger.info("UMAP transform started batch_size=%s", transform_batch_size)
+    embeddings, coordinates = _transform_unseen_spectra(
+        data_manager, reducer, sample_indices, batch_size=transform_batch_size,
     )
-    if spectra_input:
-        logger.info(
-            f"UMAP transform (including index preparation) took "
-            f"{perf_counter() - transform_started:.2f}s."
-        )
-    return _finalize_umap_embeddings(data_manager, embeddings, coordinates)
+    del reducer
+    logger.info(
+        f"UMAP transform (including index preparation) took "
+        f"{perf_counter() - transform_started:.2f}s."
+    )
+    return _finalize_umap_embeddings(embeddings, coordinates)
 
 
 def _read_umap_sample_matrix(
-    data_manager: Any,
+    data_manager: MSDataManagerImzML | MSDataManagerZarr,
     sample_ratio: float,
     *,
     random_state: int | None,
 ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
     """Read training spectra, optional full coordinates and fitted source IDs."""
     if sample_ratio == 1.0:
-        sample_matrix, coordinates = _read_full_matrix(data_manager, batch_size=4096)
+        sample_matrix, coordinates = _read_full_spectra_matrix(data_manager, batch_size=4096)
         return sample_matrix, coordinates, None
     if isinstance(data_manager, MSDataManagerImzML):
         matrix, indices = _read_imzml_sample_matrix(
             data_manager, sample_ratio, random_state=random_state,
         )
-        return matrix, None, indices
-    if isinstance(data_manager, MSDataManagerZarr):
+    else:
         matrix, indices = _read_spectra_zarr_sample_matrix(
             data_manager, sample_ratio, random_state=random_state,
         )
-        return matrix, None, indices
-    if isinstance(data_manager, IonImageDataManagerZarr):
-        return _read_zarr_sample_matrix(
-            data_manager, sample_ratio, random_state=random_state,
-        ), None, None
-    if isinstance(data_manager, IonImageDataManagerH5):
-        return _read_dense_sample_matrix(
-            data_manager, sample_ratio, random_state=random_state,
-        ), None, None
-    if isinstance(data_manager, IonImageDataManagerBinary):
-        return _read_binary_sample_matrix(
-            data_manager, sample_ratio, random_state=random_state,
-        ), None, None
-    raise TypeError(f"Unsupported data_manager type: {type(data_manager).__name__}")
-
-
-def _iter_umap_matrix_batches(
-    data_manager: Any,
-    *,
-    batch_size: int,
-) -> Iterator[tuple[np.ndarray, np.ndarray]]:
-    """Iterate nonzero spectra batches for UMAP transform."""
-    if isinstance(data_manager, MSDataManagerImzML):
-        return _iter_imzml_matrix_batches(data_manager, batch_size=batch_size)
-    if isinstance(data_manager, MSDataManagerZarr):
-        return _iter_spectra_zarr_matrix_batches(
-            data_manager, batch_size=batch_size,
-        )
-    if isinstance(data_manager, IonImageDataManagerZarr):
-        return _iter_zarr_matrix_batches(data_manager, batch_size=batch_size)
-    if isinstance(data_manager, IonImageDataManagerH5):
-        return _iter_dense_matrix_batches(data_manager, batch_size=batch_size)
-    if isinstance(data_manager, IonImageDataManagerBinary):
-        return _iter_binary_matrix_batches(data_manager, batch_size=batch_size)
-    raise TypeError(f"Unsupported data_manager type: {type(data_manager).__name__}")
-
-
-def _estimate_umap_transform_batches(data_manager: Any, batch_size: int) -> int:
-    """Estimate source batch count for UMAP transform progress logging."""
-    if isinstance(data_manager, MSDataManagerImzML):
-        total_items = len(data_manager.ms)
-    elif isinstance(data_manager, MSDataManagerZarr):
-        total_items = len(data_manager.ms)
-        if total_items == 0:
-            reader = data_manager._require_reader()  # pylint: disable=protected-access
-            total_items = reader.n_pixels
-    elif isinstance(data_manager, (IonImageDataManagerZarr, IonImageDataManagerH5, IonImageDataManagerBinary)):
-        total_items = int(data_manager.n_pixels)
-    else:
-        raise TypeError(f"Unsupported data_manager type: {type(data_manager).__name__}")
-    return max(1, (total_items + batch_size - 1) // batch_size)
-
-
-def _transform_umap_batches(
-    data_manager: Any,
-    reducer: umap.UMAP,
-    *,
-    batch_size: int,
-    sample_indices: np.ndarray | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Transform nonzero spectra batches with a fitted UMAP reducer."""
-    if sample_indices is not None:
-        return _transform_unseen_spectra(
-            data_manager, reducer, sample_indices, batch_size=batch_size,
-        )
-    embeddings_parts: list[np.ndarray] = []
-    coordinates_parts: list[np.ndarray] = []
-    total_batches = _estimate_umap_transform_batches(data_manager, batch_size)
-    transformed_batches = 0
-
-    for batch_idx, (batch_matrix, batch_coords) in enumerate(
-        _iter_umap_matrix_batches(data_manager, batch_size=batch_size),
-        start=1,
-    ):
-        transformed_batches = batch_idx
-        batch_matrix = _nan_to_num_inplace_chunks(batch_matrix)
-        embeddings_parts.append(reducer.transform(batch_matrix).astype(np.float32, copy=False)) # type: ignore
-        coordinates_parts.append(batch_coords)
-        if total_batches <= 10 or batch_idx % max(1, total_batches // 10) == 0 or batch_idx == total_batches:
-            progress = (batch_idx / total_batches) * 100
-            logger.info(
-                f"Transforming spectra with UMAP: transformed {batch_idx}/{total_batches} "
-                f"batches ({progress:.1f}%)."
-            )
-
-    if not embeddings_parts:
-        raise ValueError("No non-zero spectra found during transform.")
-
-    logger.info(f"UMAP transform complete: transformed {transformed_batches} nonzero batches.")
-    return np.vstack(embeddings_parts), np.vstack(coordinates_parts)
+    return matrix, None, indices
 
 
 def _transform_unseen_spectra(
     data_manager: MSDataManagerImzML | MSDataManagerZarr,
-    reducer: umap.UMAP,
+    reducer: UMAP,
     sample_indices: np.ndarray,
     *,
     batch_size: int,
@@ -321,8 +314,7 @@ def _transform_unseen_spectra(
         )
     else:
         source_indices = data_manager._target_indices()  # pylint: disable=protected-access
-    sample_order = np.argsort(sample_indices)
-    sorted_samples = sample_indices[sample_order]
+    # Both sample readers retain increasing source IDs after zero filtering.
     fit_embedding = np.asarray(reducer.embedding_, dtype=np.float32)
     embeddings = np.empty((source_indices.size, fit_embedding.shape[1]), dtype=np.float32)
     batches = data_manager.matrix_generator(batch_size=batch_size, include_mz=False)
@@ -330,51 +322,48 @@ def _transform_unseen_spectra(
     if batch is None:
         raise ValueError("No non-zero spectra found during transform.")
     coordinates = np.empty((source_indices.size, 2), dtype=np.asarray(batch[3]).dtype)
-    query = np.empty((batch_size, np.asarray(batch[1]).shape[1]), dtype=np.float32)
-    query_positions = np.empty(batch_size, dtype=np.intp)
+    capacity = min(batch_size, source_indices.size - sample_indices.size)
+    query = np.empty((capacity, np.asarray(batch[1]).shape[1]), dtype=np.float32)
+    query_positions = np.empty(capacity, dtype=np.intp)
     source_cursor = output_cursor = filled = calls = transformed_rows = reused_rows = 0
     batch_number = 0
     total_batches = max(1, math.ceil(source_indices.size / batch_size))
 
     def flush(count: int) -> None:
         nonlocal calls, transformed_rows
-        if calls == 0 and reducer.random_state is None:
-            enable_umap_parallel_transform(reducer)
-        _nan_to_num_inplace_chunks(query[:count])
-        embeddings[query_positions[:count]] = reducer.transform(query[:count])
+        if calls == 0:
+            _prepare_umap_transform(reducer, count)
+        embeddings[query_positions[:count]] = reducer.transform(query[:count], ensure_all_finite=False)
         calls += 1
         transformed_rows += count
 
     while batch is not None:
         _, intensity_matrix, _, batch_coordinates = batch
         batch_number += 1
-        intensity = np.asarray(intensity_matrix, dtype=np.float32)
+        intensity = _sanitize_spectra(np.asarray(intensity_matrix, dtype=np.float32))
         end = source_cursor + intensity.shape[0]
         indices = source_indices[source_cursor:end]
         source_cursor = end
-        nonzero = np.any(intensity != 0, axis=1)
+        nonzero = np.flatnonzero(np.any(intensity, axis=1))
         indices = indices[nonzero]
-        if not np.all(nonzero):
-            intensity = intensity[nonzero]
         output_end = output_cursor + indices.size
         coordinates[output_cursor:output_end] = np.asarray(batch_coordinates)[nonzero, :2]
-        positions = np.searchsorted(sorted_samples, indices)
-        fitted = positions < sorted_samples.size
-        fitted[fitted] = sorted_samples[positions[fitted]] == indices[fitted]
-        embeddings[output_cursor + np.flatnonzero(fitted)] = fit_embedding[
-            sample_order[positions[fitted]]
-        ]
+        positions = np.searchsorted(sample_indices, indices)
+        fitted = positions < sample_indices.size
+        fitted[fitted] = sample_indices[positions[fitted]] == indices[fitted]
+        embeddings[output_cursor + np.flatnonzero(fitted)] = fit_embedding[positions[fitted]]
         reused_rows += int(np.count_nonzero(fitted))
         unseen = np.flatnonzero(~fitted)
         offset = 0
         while offset < unseen.size:
-            take = min(batch_size - filled, unseen.size - offset)
+            take = min(capacity - filled, unseen.size - offset)
             selected = unseen[offset:offset + take]
-            query[filled:filled + take] = intensity[selected]
+            # Indices come from this batch. Avoid buffering a second copy of the selected rows.
+            np.take(intensity, nonzero[selected], axis=0, out=query[filled:filled + take], mode="clip")
             query_positions[filled:filled + take] = output_cursor + selected
             filled += take
             offset += take
-            if filled == batch_size:
+            if filled == capacity:
                 flush(filled)
                 filled = 0
         output_cursor = output_end
@@ -391,17 +380,27 @@ def _transform_unseen_spectra(
 
 
 def _finalize_umap_embeddings(
-    data_manager: Any,
     embeddings: np.ndarray,
     coordinates: np.ndarray | None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Deduplicate spectra coordinates and scale UMAP embeddings to RGB range."""
     if coordinates is None:
         raise ValueError("UMAP coordinates are missing.")
-    if isinstance(data_manager, (MSDataManagerImzML, MSDataManagerZarr)):
-        embeddings, coordinates = _deduplicate_last_by_xy(embeddings, coordinates)
+    embeddings, coordinates = _deduplicate_last_by_xy(embeddings, coordinates)
 
-    scaled = MinMaxScaler().fit_transform(embeddings).astype(np.float32)  # type: ignore
+    scaler = MinMaxScaler()
+    scaled = scaler.fit_transform(embeddings).astype(np.float32)  # type: ignore
+    for component in np.flatnonzero(scaler.data_range_ > 0):
+        # 仅在单列副本上计算分位数，避免重排像素或复制整张嵌入矩阵。
+        p5, p95 = np.nanpercentile(embeddings[:, component].copy(), (5, 95), overwrite_input=True)
+        ratio = (p95 - p5) / scaler.data_range_[component]
+        if ratio < 0.01:
+            logger.warning(
+                "UMAP component %d has a P5-P95 span of %.4g%% of its full range "
+                "(below 1%%, min=%.6g, P5=%.6g, P95=%.6g, max=%.6g). "
+                "Extreme values may reduce RGB contrast and affect KMeans clustering.",
+                component + 1, ratio * 100, scaler.data_min_[component], p5, p95, scaler.data_max_[component],
+            )
     return scaled, coordinates
 
 
@@ -449,42 +448,7 @@ def kmeans_clustering(
 # Backend helpers are intentionally grouped by data-manager type.  Each backend
 # should provide:
 #   1. a sample reader for UMAP fit
-#   2. a batch iterator for UMAP transform
-
-
-def _read_full_matrix(
-    data_manager: Any,
-    *,
-    batch_size: int,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Build a full nonzero spectra matrix and coordinate matrix from the active backend."""
-    if isinstance(data_manager, (MSDataManagerImzML, MSDataManagerZarr)):
-        return _read_full_spectra_matrix(data_manager, batch_size=batch_size)
-    if isinstance(data_manager, IonImageDataManagerZarr):
-        batch_iter = _iter_zarr_matrix_batches(
-            data_manager, batch_size=batch_size,
-        )
-    elif isinstance(data_manager, IonImageDataManagerH5):
-        batch_iter = _iter_dense_matrix_batches(
-            data_manager, batch_size=batch_size,
-        )
-    elif isinstance(data_manager, IonImageDataManagerBinary):
-        batch_iter = _iter_binary_matrix_batches(
-            data_manager, batch_size=batch_size,
-        )
-    else:
-        raise TypeError(f"Unsupported data_manager type: {type(data_manager).__name__}")
-
-    matrix_parts: list[np.ndarray] = []
-    coordinates_parts: list[np.ndarray] = []
-    for batch_matrix, batch_coords in batch_iter:
-        matrix_parts.append(batch_matrix)
-        coordinates_parts.append(batch_coords)
-
-    if not matrix_parts:
-        raise ValueError("No non-zero spectra found.")
-
-    return np.vstack(matrix_parts), np.vstack(coordinates_parts)
+#   2. a batch iterator for full UMAP fit
 
 
 def _read_full_spectra_matrix(
@@ -498,12 +462,13 @@ def _read_full_spectra_matrix(
         source_indices = filter_target_indices(
             data_manager.parser.coordinates, data_manager.target_locs,
         )
+        batches = _iter_imzml_matrix_batches(data_manager, batch_size=batch_size)
     else:
         source_indices = data_manager._target_indices()  # pylint: disable=protected-access
+        batches = _iter_spectra_zarr_matrix_batches(data_manager, batch_size=batch_size)
     n_spectra = source_indices.size
     del source_indices
 
-    batches = _iter_umap_matrix_batches(data_manager, batch_size=batch_size)
     batch = next(batches, None)
     if batch is None:
         raise ValueError("No non-zero spectra found.")
@@ -555,9 +520,9 @@ def _read_imzml_sample_matrix(
     with open(manager.ibd_filepath, "rb") as file_handle:
         for idx in sample_indices:
             _, raw_intensity = reader.read_spectrum_from_file(file_handle, int(idx))
-            intensity = np.asarray(raw_intensity, dtype=np.float32)
-            if np.any(intensity != 0):
-                sample_matrix[row_count] = intensity[:n_features]
+            sample_matrix[row_count] = raw_intensity[:n_features]
+            _sanitize_spectra(sample_matrix[row_count:row_count + 1])
+            if np.any(sample_matrix[row_count]):
                 source_indices[row_count] = idx
                 row_count += 1
 
@@ -578,15 +543,14 @@ def _iter_imzml_matrix_batches(
     for _, intensity_matrix, _lengths, coordinates in manager.matrix_generator(
         batch_size=batch_size, include_mz=False,
     ):
-        intensity = np.asarray(intensity_matrix, dtype=np.float32)
+        intensity = _sanitize_spectra(np.asarray(intensity_matrix, dtype=np.float32))
         coords = np.asarray(coordinates)[:, :2]
 
-        nonzero_mask = np.any(intensity != 0, axis=1)
+        nonzero_mask = np.any(intensity, axis=1)
         if not np.any(nonzero_mask):
             continue
 
-        # Direct .ibd reads may be read-only views over bytes; UMAP sanitizes in place.
-        if np.all(nonzero_mask) and intensity.flags.writeable:
+        if np.all(nonzero_mask):
             yield intensity, coords
         else:
             yield intensity[nonzero_mask], coords[nonzero_mask]
@@ -636,24 +600,30 @@ def _read_spectra_zarr_sample_matrix(
     reader = manager._require_reader()  # pylint: disable=protected-access
     n_features = reader.n_ions
     sample_matrix = np.empty((sample_count, n_features), dtype=np.float32)
+    row_count = 0
     for batch_start in range(0, sample_count, 4096):
         batch_end = min(sample_count, batch_start + 4096)
+        indices = sample_indices[batch_start:batch_end]
         _, intensity_flat, _lengths, _coordinates = reader.read_flat_batch(
-            sample_indices[batch_start:batch_end],
+            indices,
             include_mz=False,
         )
-        sample_matrix[batch_start:batch_end] = np.asarray(
-            intensity_flat,
-            dtype=np.float32,
-        ).reshape(batch_end - batch_start, n_features)
+        batch = np.asarray(intensity_flat, dtype=np.float32).reshape(indices.size, n_features)
+        batch = _sanitize_spectra(batch)
+        nonzero = np.flatnonzero(np.any(batch, axis=1))
+        end = row_count + nonzero.size
+        if nonzero.size == indices.size:
+            sample_matrix[row_count:end] = batch
+        else:
+            np.take(batch, nonzero, axis=0, out=sample_matrix[row_count:end], mode="clip")
+        sample_indices[row_count:end] = indices[nonzero]
+        row_count = end
 
-    nonzero_mask = np.any(sample_matrix != 0, axis=1)
-    if not np.all(nonzero_mask):
-        sample_matrix = sample_matrix[nonzero_mask]
-        sample_indices = sample_indices[nonzero_mask]
-    if sample_matrix.shape[0] == 0:
+    if row_count == 0:
         raise ValueError("All sampled spectra are zero; cannot build sample matrix.")
-    return sample_matrix, sample_indices
+    if row_count < sample_count:
+        sample_matrix.resize((row_count, n_features))
+    return sample_matrix, sample_indices[:row_count]
 
 
 def _iter_spectra_zarr_matrix_batches(
@@ -666,10 +636,10 @@ def _iter_spectra_zarr_matrix_batches(
         batch_size=batch_size,
         include_mz=False,
     ):
-        intensity = np.asarray(intensity_matrix, dtype=np.float32)
+        intensity = _sanitize_spectra(np.asarray(intensity_matrix, dtype=np.float32))
         coords = np.asarray(coordinates)[:, :2]
 
-        nonzero_mask = np.any(intensity != 0, axis=1)
+        nonzero_mask = np.any(intensity, axis=1)
         if not np.any(nonzero_mask):
             continue
 
@@ -677,225 +647,6 @@ def _iter_spectra_zarr_matrix_batches(
             yield intensity, coords
         else:
             yield intensity[nonzero_mask], coords[nonzero_mask]
-
-
-# --- Compact Zarr ion-image backend ----------------------------------------
-
-
-def _read_zarr_pixel_columns(
-    manager: IonImageDataManagerZarr,
-    pixel_indices: np.ndarray,
-    out: np.ndarray,
-    ion_block: int,
-) -> None:
-    """Fill pixel spectra by reading compact ion-major blocks."""
-    n_ions = int(manager.n_ions)
-    for ion_start in range(0, n_ions, ion_block):
-        ion_end = min(n_ions, ion_start + ion_block)
-        out[:, ion_start:ion_end] = manager.get_ion_block(
-            ion_start, ion_end
-        )[:, pixel_indices].T
-
-
-def _read_zarr_sample_matrix(
-    manager: IonImageDataManagerZarr,
-    sample_ratio: float,
-    *,
-    random_state: int | None = None,
-    ion_block: int = 256,
-) -> np.ndarray:
-    if sample_ratio <= 0 or sample_ratio > 1:
-        raise ValueError("sample_ratio must be in (0, 1].")
-    sample_count = max(1, int(np.ceil(manager.n_pixels * sample_ratio)))
-    rng = np.random.default_rng(random_state)
-    pixel_indices = np.sort(
-        rng.choice(manager.n_pixels, size=sample_count, replace=False)
-    )
-    matrix = np.empty((sample_count, manager.n_ions), dtype=np.float32)
-    _read_zarr_pixel_columns(manager, pixel_indices, matrix, ion_block)
-    matrix = matrix[np.any(matrix != 0, axis=1)]
-    if matrix.shape[0] == 0:
-        raise ValueError("All sampled spectra are zero; cannot build sample matrix.")
-    return matrix
-
-
-def _iter_zarr_matrix_batches(
-    manager: IonImageDataManagerZarr,
-    *,
-    batch_size: int = 256,
-    ion_block: int = 256,
-) -> Iterator[tuple[np.ndarray, np.ndarray]]:
-    coordinates = np.asarray(manager.coordinates)
-    for pixel_start in range(0, manager.n_pixels, batch_size):
-        pixel_end = min(manager.n_pixels, pixel_start + batch_size)
-        pixel_indices = np.arange(pixel_start, pixel_end)
-        matrix = np.empty((pixel_indices.size, manager.n_ions), dtype=np.float32)
-        _read_zarr_pixel_columns(manager, pixel_indices, matrix, ion_block)
-        nonzero = np.any(matrix != 0, axis=1)
-        if np.any(nonzero):
-            yield matrix[nonzero], coordinates[pixel_start:pixel_end, :2][nonzero]
-
-
-# --- Dense ion-image backend (H5) ------------------------------------------
-def _read_dense_pixel_columns(
-    manager: IonImageDataManagerH5,
-    pixel_indices: np.ndarray,
-    out: np.ndarray,
-    ion_block: int,
-) -> None:
-    """Fill ``out`` by reading compact ion blocks through the manager API."""
-    n_ions = int(manager.n_ions)
-
-    for ion_start in range(0, n_ions, ion_block):
-        ion_end = min(n_ions, ion_start + ion_block)
-        block = manager.get_ion_block(ion_start, ion_end)
-        out[:, ion_start:ion_end] = block[:, pixel_indices].T
-
-
-def _read_dense_sample_matrix(
-    manager: IonImageDataManagerH5,
-    sample_ratio: float,
-    *,
-    random_state: int | None = None,
-    ion_block: int = 256,
-) -> np.ndarray:
-    """Randomly sample pixels from a dense (Zarr/H5) backend by ratio."""
-    if sample_ratio <= 0 or sample_ratio > 1:
-        raise ValueError("sample_ratio must be in (0, 1].")
-
-    n_pixels = int(manager.n_pixels)
-    n_ions = int(manager.n_ions)
-    sample_count = max(1, int(np.ceil(n_pixels * sample_ratio)))
-
-    rng = np.random.default_rng(random_state)
-    pixel_indices = np.sort(rng.choice(n_pixels, size=sample_count, replace=False))
-
-    sample_matrix = np.empty((sample_count, n_ions), dtype=np.float32)
-    _read_dense_pixel_columns(manager, pixel_indices, sample_matrix, ion_block)
-
-    nonzero_mask = np.any(sample_matrix != 0, axis=1)
-    sample_matrix = sample_matrix[nonzero_mask]
-
-    if sample_matrix.shape[0] == 0:
-        raise ValueError("All sampled spectra are zero; cannot build sample matrix.")
-
-    return sample_matrix
-
-
-def _iter_dense_matrix_batches(
-    manager: IonImageDataManagerH5,
-    *,
-    batch_size: int = 256,
-    ion_block: int = 256,
-) -> Iterator[tuple[np.ndarray, np.ndarray]]:
-    """Yield ``(batch_matrix, batch_coordinates)`` by pixel-batch from a dense backend."""
-    if batch_size <= 0:
-        raise ValueError("batch_size must be positive.")
-
-    n_pixels = int(manager.n_pixels)
-    n_ions = int(manager.n_ions)
-    coordinates = np.asarray(manager.coordinates)
-
-    for pixel_start in range(0, n_pixels, batch_size):
-        pixel_end = min(n_pixels, pixel_start + batch_size)
-        pixel_indices = np.arange(pixel_start, pixel_end)
-        batch_coords = coordinates[pixel_start:pixel_end, :2]
-
-        batch_matrix = np.empty((pixel_end - pixel_start, n_ions), dtype=np.float32)
-        _read_dense_pixel_columns(manager, pixel_indices, batch_matrix, ion_block)
-
-        nonzero_mask = np.any(batch_matrix != 0, axis=1)
-        if not np.any(nonzero_mask):
-            continue
-
-        if np.all(nonzero_mask):
-            yield batch_matrix, batch_coords
-        else:
-            yield batch_matrix[nonzero_mask], batch_coords[nonzero_mask]
-
-
-# --- Binary ion-image backend ----------------------------------------------
-#
-# Binary stores intensity as a memmap matrix of shape (n_ions, n_pixels).
-# Unlike the dense backends (Zarr/H5), pixel_indexer here is a compact
-# index into the pixel dimension (0..n_pixels-1), not a flat index into
-# the H*W image space.
-def _read_binary_pixel_columns(
-    manager: IonImageDataManagerBinary,
-    pixel_indexer: slice | np.ndarray,
-    out: np.ndarray,
-    ion_block: int,
-) -> None:
-    """Fill *out* ``(n_pixels_subset, n_ions)`` from a binary ion-image backend."""
-    n_ions = int(manager.n_ions)
-    intensity_matrix = manager.intensity_matrix
-
-    for ion_start in range(0, n_ions, ion_block):
-        ion_end = min(n_ions, ion_start + ion_block)
-        ion_slice = intensity_matrix[ion_start:ion_end, pixel_indexer]
-        out[:, ion_start:ion_end] = np.asarray(ion_slice).T
-
-
-def _read_binary_sample_matrix(
-    manager: IonImageDataManagerBinary,
-    sample_ratio: float,
-    *,
-    random_state: int | None = None,
-    ion_block: int = 256,
-) -> np.ndarray:
-    """Randomly sample nonzero spectra from a binary ion-image backend."""
-    if sample_ratio <= 0 or sample_ratio > 1:
-        raise ValueError("sample_ratio must be in (0, 1].")
-
-    n_pixels = int(manager.n_pixels)
-    n_ions = int(manager.n_ions)
-    sample_count = max(1, int(np.ceil(n_pixels * sample_ratio)))
-
-    rng = np.random.default_rng(random_state)
-    pixel_indices = np.sort(rng.choice(n_pixels, size=sample_count, replace=False))
-
-    sample_matrix = np.empty((sample_count, n_ions), dtype=np.float32)
-    _read_binary_pixel_columns(manager, pixel_indices, sample_matrix, ion_block)
-
-    nonzero_mask = np.any(sample_matrix != 0, axis=1)
-    sample_matrix = sample_matrix[nonzero_mask]
-
-    if sample_matrix.shape[0] == 0:
-        raise ValueError("All sampled spectra are zero; cannot build sample matrix.")
-
-    return sample_matrix
-
-
-def _iter_binary_matrix_batches(
-    manager: IonImageDataManagerBinary,
-    *,
-    batch_size: int = 256,
-    ion_block: int = 256,
-) -> Iterator[tuple[np.ndarray, np.ndarray]]:
-    """Yield ``(batch_matrix, batch_coordinates)`` by pixel-batch from binary data."""
-    if batch_size <= 0:
-        raise ValueError("batch_size must be positive.")
-
-    n_pixels = int(manager.n_pixels)
-    n_ions = int(manager.n_ions)
-    coordinates = np.asarray(manager.coordinates)
-
-    for pixel_start in range(0, n_pixels, batch_size):
-        pixel_end = min(n_pixels, pixel_start + batch_size)
-        pixel_slice = slice(pixel_start, pixel_end)
-        batch_coords = coordinates[pixel_slice, :2]
-
-        batch_matrix = np.empty((pixel_end - pixel_start, n_ions), dtype=np.float32)
-        _read_binary_pixel_columns(manager, pixel_slice, batch_matrix, ion_block)
-
-        nonzero_mask = np.any(batch_matrix != 0, axis=1)
-        if not np.any(nonzero_mask):
-            continue
-
-        if np.all(nonzero_mask):
-            yield batch_matrix, batch_coords
-        else:
-            yield batch_matrix[nonzero_mask], batch_coords[nonzero_mask]
 
 
 # ---------------------------------------------------------------------------
@@ -1037,7 +788,6 @@ def _validate_umap_parameters(
     n_components: int,
     sample_ratio: float,
     transform_batch_size: int | None,
-    random_state: int | None,
 ) -> None:
     if n_components % 1 != 0 or n_components < 1:
         raise ValueError(f"n_components must be a positive integer, got {n_components}.")
@@ -1045,30 +795,23 @@ def _validate_umap_parameters(
         raise ValueError("sample_ratio must be in (0, 1].")
     if transform_batch_size is not None and transform_batch_size <= 0:
         raise ValueError("transform_batch_size must be a positive integer or None.")
-    if random_state is not None:
-        logger.warning(
-            "Random state is set; UMAP forces single-threaded execution (n_jobs=1), "
-            "so runs may be slower. Set random_state=None to allow parallelism."
-        )
 
 
 def _validate_parameters(
     n_components: int,
     sample_ratio: float,
     transform_batch_size: int | None,
-    random_state: int | None,
     n_clusters: int,
 ) -> None:
     _validate_umap_parameters(
         n_components,
         sample_ratio,
         transform_batch_size,
-        random_state,
     )
     if n_clusters <= 0 or n_clusters > 20:
         raise ValueError("n_clusters must be in the range [1, 20] for tab20 color mapping.")
 
-def _is_continuous(data_manager: Any) -> bool:
+def _is_continuous(data_manager: MSDataManagerImzML | MSDataManagerZarr) -> bool:
     """Heuristic check for continuous/shared m/z axis."""
     if isinstance(data_manager, MSDataManagerZarr):
         return data_manager.storage_mode == ZARR_MODE_CONTINUOUS
@@ -1078,10 +821,8 @@ def _is_continuous(data_manager: Any) -> bool:
         return True
     return False
 
-def _get_spatial_dimensions(data_manager: Any) -> tuple[int | None, int | None]:
+def _get_spatial_dimensions(data_manager: MSDataManagerImzML | MSDataManagerZarr) -> tuple[int | None, int | None]:
     """Extract (width, height) from data_manager metadata."""
-    if isinstance(data_manager, (IonImageDataManagerZarr, IonImageDataManagerH5, IonImageDataManagerBinary)):
-        return int(data_manager.width), int(data_manager.height)
     meta = getattr(getattr(data_manager, "ms", None), "meta", None)
     w = getattr(meta, "max_count_of_pixels_x", None)
     h = getattr(meta, "max_count_of_pixels_y", None)
@@ -1089,7 +830,7 @@ def _get_spatial_dimensions(data_manager: Any) -> tuple[int | None, int | None]:
 
 
 def _run_umap_stage(
-    data_manager: Any,
+    data_manager: MSDataManagerImzML | MSDataManagerZarr,
     *,
     n_components: int,
     sample_ratio: float,
@@ -1101,17 +842,13 @@ def _run_umap_stage(
     n_epochs: int | None,
     learning_rate: float,
     umap_init: str | np.ndarray,
+    umap_compatibility_layout: bool,
+    umap_anchor_sample_size: int,
+    umap_verbose: bool,
     repulsion_strength: float,
     negative_sample_rate: int,
     random_state: int | None,
 ) -> tuple[np.ndarray, np.ndarray, int | None, int | None]:
-    if (
-        isinstance(data_manager, (MSDataManagerImzML, MSDataManagerZarr))
-        and _is_continuous(data_manager) is False
-    ):
-        logger.error("Data must have a continuous/shared m/z axis for UMAP/KMeans analysis.")
-        raise ValueError("Data must have a continuous/shared m/z axis for UMAP/KMeans analysis.")
-
     width, height = _get_spatial_dimensions(data_manager)
     batch_size = 1024 if transform_batch_size is None else int(transform_batch_size)
     scaled_embedding, coordinates = compute_streaming_umap_embeddings(
@@ -1124,6 +861,9 @@ def _run_umap_stage(
         n_epochs=n_epochs,
         learning_rate=learning_rate,
         umap_init=umap_init,
+        umap_compatibility_layout=umap_compatibility_layout,
+        umap_anchor_sample_size=umap_anchor_sample_size,
+        umap_verbose=umap_verbose,
         repulsion_strength=repulsion_strength,
         negative_sample_rate=negative_sample_rate,
         random_state=random_state,
@@ -1179,7 +919,7 @@ def _save_rgb_image(
 
 
 def _save_umap_result_zarr(
-    data_manager: Any,
+    data_manager: MSDataManagerImzML | MSDataManagerZarr,
     output_path: str | Path,
     scaled_embedding: np.ndarray,
     coordinates: np.ndarray,
@@ -1216,7 +956,7 @@ def _save_umap_result_zarr(
 
 
 def plot_umap_image(
-    data_manager: Any,
+    data_manager: MSDataManagerImzML | MSDataManagerZarr,
     *,
     output_path: str | Path = "./umap_image.jpg",
     dpi: int = 600,
@@ -1230,19 +970,21 @@ def plot_umap_image(
     spread: float = 1.0,
     n_epochs: int | None = None,
     learning_rate: float = 1.0,
-    umap_init: str | np.ndarray = "spectral",
+    umap_init: str | np.ndarray = "recursive",
+    umap_compatibility_layout: bool = False,
+    umap_anchor_sample_size: int = 4096,
+    umap_verbose: bool = False,
     repulsion_strength: float = 1.0,
     negative_sample_rate: int = 5,
     random_state: int | None = None,
 ) -> np.ndarray:
-    """Run UMAP analysis, save the spatial UMAP image, and return it."""
+    """Run UMAP on imzML or spectra Zarr data, save the spatial image, and return it."""
     if save_matrix not in {None, "zarr"}:
         raise ValueError("save_matrix must be None or 'zarr'.")
     _validate_umap_parameters(
         n_components,
         sample_ratio,
         transform_batch_size,
-        random_state,
     )
     scaled_embedding, coordinates, width, height = _run_umap_stage(
         data_manager,
@@ -1256,6 +998,9 @@ def plot_umap_image(
         n_epochs=n_epochs,
         learning_rate=learning_rate,
         umap_init=umap_init,
+        umap_compatibility_layout=umap_compatibility_layout,
+        umap_anchor_sample_size=umap_anchor_sample_size,
+        umap_verbose=umap_verbose,
         repulsion_strength=repulsion_strength,
         negative_sample_rate=negative_sample_rate,
         random_state=random_state,
@@ -1285,7 +1030,7 @@ def plot_umap_image(
 
 
 def plot_umap_kmeans_image(
-    data_manager: Any,
+    data_manager: MSDataManagerImzML | MSDataManagerZarr,
     *,
     output_dir: str | Path = "./umap_kmeans_output",
     sample_ratio: float = 1.0,
@@ -1300,7 +1045,10 @@ def plot_umap_kmeans_image(
     spread: float = 1.0,
     n_epochs: int | None = None,
     learning_rate: float = 1.0,
-    umap_init: str | np.ndarray = "spectral",
+    umap_init: str | np.ndarray = "recursive",
+    umap_compatibility_layout: bool = False,
+    umap_anchor_sample_size: int = 4096,
+    umap_verbose: bool = False,
     repulsion_strength: float = 1.0,
     negative_sample_rate: int = 5,
     n_clusters: int = 10,
@@ -1312,10 +1060,10 @@ def plot_umap_kmeans_image(
     random_state: int | None = None,
     show: bool = False,
 ) -> UmapKmeansResult:
-    """Run the full UMAP/KMeans analysis pipeline on processed MSI data."""
+    """Run UMAP/KMeans on imzML or spectra Zarr data with a shared m/z axis."""
 
     # --- 1. Validate parameters and prepare output directory ------------
-    _validate_parameters(n_components, sample_ratio, transform_batch_size, random_state, n_clusters)
+    _validate_parameters(n_components, sample_ratio, transform_batch_size, n_clusters)
     if save_matrix not in {None, "npz", "zarr"}:
         raise ValueError("save_matrix must be None, 'npz', or 'zarr'.")
 
@@ -1335,6 +1083,9 @@ def plot_umap_kmeans_image(
         n_epochs=n_epochs,
         learning_rate=learning_rate,
         umap_init=umap_init,
+        umap_compatibility_layout=umap_compatibility_layout,
+        umap_anchor_sample_size=umap_anchor_sample_size,
+        umap_verbose=umap_verbose,
         repulsion_strength=repulsion_strength,
         negative_sample_rate=negative_sample_rate,
         random_state=random_state,
