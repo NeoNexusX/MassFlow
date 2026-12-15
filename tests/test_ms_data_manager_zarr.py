@@ -680,3 +680,178 @@ def test_pipeline_spectra_zarr_with_background_pixels(tmp_path):
         reader.close()
         output.close()
         source.close()
+
+
+def _assert_single_chunk(array: zarr.Array) -> None:
+    assert array.nchunks == 1
+    assert array.chunks == tuple(max(1, dim) for dim in array.shape)
+
+
+def test_pixel_major_small_arrays_use_single_chunk(tmp_path):
+    """offsets/coordinates/mz/tic/rms/mask stay in one chunk past Zarr's 256 KB auto-chunk threshold."""
+    from massflow.module.ms_meta_data_zarr import MetaDataZarr
+
+    width, height = 200, 200  # 40,000 pixels (>256 KB for coordinates/offsets/tic/rms)
+    n_pixels = width * height
+    n_ions = 2
+    mz = np.array([100.0, 200.0], dtype=np.float64)
+    xs = np.tile(np.arange(1, width + 1, dtype=np.uint32), height)
+    ys = np.repeat(np.arange(1, height + 1, dtype=np.uint32), width)
+    coords = np.column_stack((xs, ys, np.ones(n_pixels, dtype=np.uint32)))
+
+    meta = MetaDataZarr(
+        max_count_of_pixels_x=width,
+        max_count_of_pixels_y=height,
+        mask=np.ones((600, 600), dtype=bool),  # >256 KB so auto-chunk would split
+    )
+    path = tmp_path / "pixel_single_chunk.zarr"
+    writer = MSIZarrWriter(
+        path,
+        row_axis="pixel",
+        encoding=ZARR_MODE_CONTINUOUS,
+        metadata=meta,
+        width=width,
+        height=height,
+        compute_tic=True,
+        compute_rms=True,
+    )
+    batch_size = 256
+    for start in range(0, n_pixels, batch_size):
+        end = min(n_pixels, start + batch_size)
+        count = end - start
+        intensity = np.full(count * n_ions, 2.0, dtype=np.float32)
+        lengths = np.full(count, n_ions, dtype=np.uint32)
+        writer.write_flat_batch(intensity, lengths, coords[start:end], mz)
+    writer.finalize()
+    writer.close()
+
+    reader = MSIZarrReader(path)
+    try:
+        reader.validate_full()
+        _assert_single_chunk(cast(zarr.Array, reader.root["spectra"]["offsets"]))  # type: ignore
+        _assert_single_chunk(cast(zarr.Array, reader.root["axes"]["coordinates"]))  # type: ignore
+        _assert_single_chunk(cast(zarr.Array, reader.root["axes"]["mz"]))  # type: ignore
+        _assert_single_chunk(cast(zarr.Array, reader.root["stats"]["tic"]))  # type: ignore
+        _assert_single_chunk(cast(zarr.Array, reader.root["stats"]["rms"]))  # type: ignore
+        _assert_single_chunk(cast(zarr.Array, reader.root["metadata"]["mask"]))  # type: ignore
+    finally:
+        reader.close()
+
+
+def test_combined_ion_major_small_arrays_use_single_chunk(tmp_path):
+    """Combined ion-major/spectra stores keep all small arrays (and compacted offsets) in one chunk."""
+    width, height = 200, 200  # 40,000 pixels
+    n_pixels = width * height
+    n_ions = 2
+    mz = np.array([100.0, 200.0], dtype=np.float64)
+    xs = np.tile(np.arange(1, width + 1, dtype=np.uint32), height)
+    ys = np.repeat(np.arange(1, height + 1, dtype=np.uint32), width)
+    coords = np.column_stack((xs, ys, np.ones(n_pixels, dtype=np.uint32)))
+
+    path = tmp_path / "combined_single_chunk.zarr"
+    writer = MSIZarrWriter(
+        path,
+        row_axis="ion",
+        encoding=ZARR_MODE_CONTINUOUS,
+        metadata=None,
+        width=width,
+        height=height,
+        temp_dir=tmp_path / "temp",
+        compute_rms=True,
+        include_spectra=True,
+    )
+    batch_size = 256
+    for start in range(0, n_pixels, batch_size):
+        end = min(n_pixels, start + batch_size)
+        count = end - start
+        intensity = np.full(count * n_ions, 3.0, dtype=np.float32)
+        lengths = np.full(count, n_ions, dtype=np.uint32)
+        writer.write_flat_batch(intensity, lengths, coords[start:end], mz)
+    # Append one duplicate coordinate to also exercise _compact_spectra_arrays.
+    writer.write_flat_batch(
+        np.array([5.0, 5.0], dtype=np.float32),
+        np.array([n_ions], dtype=np.uint32),
+        coords[:1],
+        mz,
+    )
+    writer.finalize()
+    writer.close()
+
+    reader = MSIZarrReader(path)
+    try:
+        reader.validate_full()
+        _assert_single_chunk(cast(zarr.Array, reader.root["axes"]["coordinates"]))  # type: ignore
+        _assert_single_chunk(cast(zarr.Array, reader.root["axes"]["mz"]))  # type: ignore
+        _assert_single_chunk(cast(zarr.Array, reader.root["ion_image"]["offsets"]))  # type: ignore
+        _assert_single_chunk(cast(zarr.Array, reader.root["spectra"]["offsets"]))  # type: ignore
+        _assert_single_chunk(cast(zarr.Array, reader.root["stats"]["tic"]))  # type: ignore
+        _assert_single_chunk(cast(zarr.Array, reader.root["stats"]["rms"]))  # type: ignore
+        _assert_single_chunk(cast(zarr.Array, reader.root["stats"]["mean_spectrum"]))  # type: ignore
+        tic = reader.read_tic()
+        assert tic is not None and tic[-1] == pytest.approx(10.0)
+    finally:
+        reader.close()
+
+
+def test_analysis_zarr_outputs_use_single_chunk(tmp_path):
+    """UMAP and TIC analysis Zarr arrays stay single-chunk past Zarr's auto-chunk threshold."""
+    from massflow.segmentation.umap_kmeans import _save_umap_result_zarr
+    from massflow.tools.plot_ion_image import plot_tic_image
+
+    n_pixels = 50_000
+    coords = np.column_stack(
+        (
+            np.arange(1, n_pixels + 1, dtype=np.uint32),
+            np.ones(n_pixels, dtype=np.uint32),
+        )
+    )
+    embedding = np.zeros((n_pixels, 3), dtype=np.float32)
+    umap_zarr = _save_umap_result_zarr(
+        data_manager=None,  # type: ignore[arg-type]
+        output_path=tmp_path / "umap_standalone.png",
+        scaled_embedding=embedding,
+        coordinates=coords,
+    )
+    umap_group = zarr.open_group(str(umap_zarr), mode="r")
+    _assert_single_chunk(cast(zarr.Array, umap_group["scaled_embedding"]))
+    _assert_single_chunk(cast(zarr.Array, umap_group["coordinates"]))
+
+    # TIC matrix 300x300 float64 (~720 KB, previously split into 4 chunks).
+    width, height = 300, 300
+    n_tic_pixels = width * height
+    xs = np.tile(np.arange(1, width + 1, dtype=np.uint32), height)
+    ys = np.repeat(np.arange(1, height + 1, dtype=np.uint32), width)
+    tic_coords = np.column_stack((xs, ys, np.ones(n_tic_pixels, dtype=np.uint32)))
+    src_path = tmp_path / "tic_src.zarr"
+    writer = MSIZarrWriter(
+        src_path,
+        row_axis="pixel",
+        encoding=ZARR_MODE_CONTINUOUS,
+        metadata=None,
+        width=width,
+        height=height,
+        compute_tic=True,
+    )
+    writer.write_flat_batch(
+        np.ones(n_tic_pixels, dtype=np.float32),
+        np.ones(n_tic_pixels, dtype=np.uint32),
+        tic_coords,
+        np.array([100.0], dtype=np.float64),
+    )
+    writer.finalize()
+    writer.close()
+
+    dm = MSDataManagerZarr(filepath=src_path, mode="r")
+    try:
+        plot_tic_image(
+            dm,
+            output_path=tmp_path / "tic.png",
+            show=False,
+            save_image=False,
+            save_matrix=True,
+        )
+    finally:
+        dm.close()
+
+    tic_group = zarr.open_group(str(tmp_path / "tic_result.zarr"), mode="r")
+    _assert_single_chunk(cast(zarr.Array, tic_group["tic_matrix"]))

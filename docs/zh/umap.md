@@ -27,6 +27,8 @@ UMAP 图展示的是不同像素的整体质谱特征是否相似，以及这种
 
 ### SegmentationPipeline.run_umap_kmeans
 
+UMAP 仅接受具有共享 m/z 轴的 `MSDataManagerImzML` 或 `MSDataManagerZarr`。如果要将预处理结果直接传给 UMAP，请使用 `Preprocessor(dm, output_format="spectra_zarr")`。
+
 ```python
 massflow.segmentation.SegmentationPipeline.run_umap_kmeans(
     *,
@@ -42,7 +44,10 @@ massflow.segmentation.SegmentationPipeline.run_umap_kmeans(
     spread: float = 1.0,
     n_epochs: int | None = None,
     learning_rate: float = 1.0,
-    umap_init: str | np.ndarray = "spectral",
+    umap_init: str | np.ndarray = "recursive",
+    umap_compatibility_layout: bool = False,
+    umap_anchor_sample_size: int = 4096,
+    umap_verbose: bool = False,
     repulsion_strength: float = 1.0,
     negative_sample_rate: int = 5,
     n_clusters: int = 10,
@@ -57,9 +62,11 @@ massflow.segmentation.SegmentationPipeline.run_umap_kmeans(
 ```
 
 - 功能：根据每个像素的质谱特征运行 UMAP 和 KMeans，并生成空间聚类结果。
+- 全量拟合和抽样拟合默认使用 UMAP 0.6 新流程，采用递归初始化和 Adam 优化器。抽样后的分批映射沿用拟合时的优化器。切换流程可能改变空间图颜色和聚类分区。
 - 参数
 
-  - `sample_ratio`：用于建立 UMAP 模型的像素比例，默认 `1.0`。数值越大，参与建模的像素越多，但时间和内存开销也会增加；
+  - `sample_ratio` 默认值为 `1.0`。全量拟合在构建模糊图后、初始化前释放近邻查询索引，直接使用拟合得到的嵌入。抽样拟合会保留索引，复用已拟合像素的嵌入，仅映射剩余的非零谱。
+  - `transform_batch_size` 控制抽样拟合后每批最多映射的谱数。首次查询时准备索引，后续批次复用同一索引。此参数不影响全量拟合的内存占用。
   - `umap_metric`：像素间质谱特征距离的计算方式，默认 `"cosine"`。第一次使用建议保持默认；
     - `"cosine"`：更关注两个像素质谱特征的相对组成方向，而不是整体幅度大小。对于已经做过强度归一化、希望突出谱型差异的 MSI 数据，通常可以优先使用；
     - `"euclidean"`：根据各特征之间的绝对数值差计算距离。当特征幅度差异本身也希望参与区域区分时可以比较使用；
@@ -67,9 +74,12 @@ massflow.segmentation.SegmentationPipeline.run_umap_kmeans(
   - `n_neighbors` 控制构建邻域图时考虑的近邻数量，默认 `15`。较小的值更关注局部结构，较大的值更关注整体结构。
   - `min_dist` 和 `spread` 共同控制嵌入中点的分布。`min_dist` 默认 `0.1`，较小的值允许相近的点更紧密地排列。`spread` 默认 `1.0`，控制嵌入的距离尺度。`min_dist` 必须满足 `0 <= min_dist <= spread`。
   - `n_epochs` 控制优化轮数，默认 `None`，由 UMAP 根据拟合数据量选择。`learning_rate` 控制初始学习率，默认 `1.0`。
-  - `umap_init` 默认 `"spectral"`，也支持 `"random"`、`"pca"`、`"tswspectral"` 或 NumPy 数组。数组的形状应为 `(参与拟合的像素数, n_components)`。
+  - `umap_init` 默认使用 `"recursive"`（要求 umap-learn 0.6.0 及以上版本）。设为 `"spectral"` 可使用原来的谱初始化。也支持 `"random"`、`"pca"`、`"tswspectral"` 或 NumPy 数组。数组的形状应为 `(参与拟合的像素数, n_components)`。
+  - `umap_compatibility_layout` 默认为 `False`。设为 `True` 可启用 UMAP 的旧版近邻搜索参数和布局优化器。初始化方式仍由 `umap_init` 控制。要同时使用旧版的谱初始化，请设置 `umap_compatibility_layout=True, umap_init="spectral"`。
+  - `umap_anchor_sample_size` 设置递归初始化时用于 PCA 的最大像素数，默认为 `4096`。若参与拟合的像素不足该数量，PCA 会使用全部拟合像素。此参数不改变 `sample_ratio` 决定的拟合范围。设为 `16384` 可恢复 UMAP 0.6.0 的默认上限。
+  - `umap_verbose` 默认关闭。开启后记录拟合参数、依赖版本和线程限制，并在控制台显示 UMAP 的拟合进度。线程限制表示可用上限，实际占用取决于计算阶段。
   - `repulsion_strength` 控制优化中负样本的权重，默认 `1.0`。`negative_sample_rate` 控制每个正样本对应的负样本数，默认 `5`，提高该值会增加优化开销。
-  - `random_state` 默认 `None`。传入整数会同时为 UMAP 和 KMeans 设置随机种子，UMAP 拟合会使用单线程。
+  - `random_state` 默认 `None`。传入整数会同时为 UMAP 和 KMeans 设置随机种子。新流程允许 UMAP 在固定种子时并行拟合。
 
 单独生成 UMAP 空间图时，可通过 `massflow.segmentation.plot_umap_image()` 设置相同的 UMAP 模型参数。KMeans 参数见 [KMeans 组织区域划分](./segmentation.md)。
 
@@ -113,6 +123,16 @@ sample_ratio=0.5
 sample_ratio=1.0
 
 ![image-20260815211057250](https://official-oss.oss-cn-hongkong.aliyuncs.com/docs/20260815211057364.jpg_view)
+
+### UMAP 0.5.12 与 UMAP 0.6.0 空间图对比
+
+以下两张图对比了升级前（`UMAP 0.5.12`，`spectral` 初始化 + `SGD`）与当前默认配置（`UMAP 0.6.0`，`recursive` 初始化 + `Adam`，`umap_anchor_sample_size=4096`）在同一数据集上的首轮原始 RGB 空间图（未对齐色相或调整对比度）：
+
+![9bd2e871dda061ac9874f8f7f4b66c41](https://official-oss.oss-cn-hongkong.aliyuncs.com/docs/9bd2e871dda061ac9874f8f7f4b66c41.png)
+
+![3799838df8aeae7cc16da44fee9c2749](https://official-oss.oss-cn-hongkong.aliyuncs.com/docs/3799838df8aeae7cc16da44fee9c2749.png)
+
+升级为 `UMAP 0.6.0` 默认流程后，由于初始化方式与布局优化器不同，嵌入坐标轴的方向与极性会发生变化，因此空间图的整体配色与旧版不同；但组织内部的空间层次、细微结构与区域边界保持一致。如需启用旧版布局流程，可设置 `umap_compatibility_layout=True, umap_init="spectral"`。
 
 ## UMAP 图怎样看
 

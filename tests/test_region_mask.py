@@ -61,3 +61,42 @@ def test_binary_mask_writes_distinct_output(binary_source, tmp_path):
         np.testing.assert_array_equal(output.coordinates, [[1, 1], [2, 2]])
         np.testing.assert_array_equal(output.get_ion_block(0, 2), [[1, 7], [2, 8]])
     assert binary_source.filepath.read_bytes() == original
+
+
+def test_zarr_mask_writes_small_arrays_in_single_chunk(tmp_path):
+    import zarr
+    from massflow.data_manager import IonImageDataManagerZarr
+
+    n_ions = 40_000  # >256 KB for mz/offsets/mean_spectrum
+    mz_axis = np.linspace(100.0, 500.0, n_ions, dtype=np.float64)
+    coords = np.array([[1, 1, 1], [2, 1, 1], [1, 2, 1], [2, 2, 1]], dtype=np.uint32)
+    intensity = np.ones(4 * n_ions, dtype=np.float32)
+    lengths = np.full(4, n_ions, dtype=np.uint32)
+
+    with IonImageDataManagerZarr(
+        tmp_path / "source.zarr",
+        mode="w",
+        width=2,
+        height=2,
+        temp_dir=tmp_path / "tmp",
+        shared_mz_axis=mz_axis,
+        include_spectra=False,
+    ) as source:
+        source.write_flat_batch(intensity, lengths, coords, mz_axis)
+        source.finalize()
+        with apply_region_mask(
+            source,
+            np.array([[True, False], [False, True]]),
+            tmp_path / "masked.zarr",
+        ) as masked:
+            root = zarr.open_group(str(masked.filepath), mode="r")
+            for path in (
+                "axes/coordinates",
+                "axes/mz",
+                "ion_image/offsets",
+                "stats/mean_spectrum",
+                "metadata/mask",
+            ):
+                arr = root[path]
+                assert arr.nchunks == 1, path
+                assert arr.chunks == arr.shape, path

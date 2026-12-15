@@ -124,7 +124,7 @@ class TestRunUMAPKMeans:
     def test_feature_analysis_validation(self, data_manager, sample_ratio, transform_batch_size):
         "Validate feature analysis results."
         imzml_dm = data_manager
-        zarr_dm = Preprocessor(imzml_dm, output_format="ion_image_zarr", temp_dir="./temp_zarr_dm").start()
+        zarr_dm = Preprocessor(imzml_dm, output_format="spectra_zarr", temp_dir="./temp_zarr_dm").start()
 
         try:
             _run_feature_analysis(imzml_dm, sample_ratio, transform_batch_size, "./validation_imzml", 0)
