@@ -160,13 +160,18 @@ def _log_umap_fit(reducer: UMAP, matrix: np.ndarray) -> None:
     packages = ("umap-learn", "pynndescent", "numba", "numpy", "scipy", "scikit-learn", "threadpoolctl")
     logger.info("UMAP dependencies %s", " ".join(f"{name}={version(name)}" for name in packages))
     status = get_status()
+    numba_threads = numba.get_num_threads()
+    try:
+        threading_layer = numba.threading_layer()
+    except ValueError:
+        threading_layer = "uninitialized"
     logger.info(
         "UMAP thread limits budget=%s effective_budget=%s compute=%s requested_n_jobs=%s "
         "numba_threads=%s numba_max=%s threading_layer=%s native_pools=%s",
         status["budget"], status["effective_budget"], get_allocation("compute"), reducer.n_jobs,
-        numba.get_num_threads(),
+        numba_threads,
         numba.config.NUMBA_NUM_THREADS,  # type: ignore[attr-defined]  # pylint: disable=no-member
-        numba.threading_layer(),
+        threading_layer,
         [(pool["user_api"], pool["prefix"], pool["num_threads"]) for pool in threadpool_info()],
     )
     init = reducer.init

@@ -48,6 +48,7 @@ massflow.segmentation.SegmentationPipeline.run_umap_kmeans(
     umap_init: str | np.ndarray = "recursive",
     umap_compatibility_layout: bool = False,
     umap_anchor_sample_size: int = 4096,
+    umap_verbose: bool = False,
     repulsion_strength: float = 1.0,
     negative_sample_rate: int = 5,
     n_clusters: int = 10,

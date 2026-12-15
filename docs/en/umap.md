@@ -129,6 +129,16 @@ The following UMAP images were obtained with three different `sample_ratio` valu
 
 ![image-20260815211057250](https://official-oss.oss-cn-hongkong.aliyuncs.com/docs/20260815211057364.jpg_view)
 
+### UMAP 0.5.12 vs. UMAP 0.6.0 Spatial Image Comparison
+
+The following two figures compare the raw first-run RGB spatial images before the upgrade (`UMAP 0.5.12`, `spectral` initialization + `SGD`) and with the current default settings (`UMAP 0.6.0`, `recursive` initialization + `Adam`, `umap_anchor_sample_size=4096`) on the same datasets, without hue alignment or contrast adjustment:
+
+![image-20261215203927087](https://official-oss.oss-cn-hongkong.aliyuncs.com/docs/image-20261215203927087.jpg)
+
+![image-20261215203906633](https://official-oss.oss-cn-hongkong.aliyuncs.com/docs/image-20261215203906633.jpg)
+
+With the `UMAP 0.6.0` default pipeline, the orientation and sign of the embedding axes change due to the new initialization method and layout optimizer, resulting in different overall RGB colors; however, the spatial tissue layers, fine internal structures, and region boundaries remain consistent. To use the legacy layout pipeline instead, set `umap_compatibility_layout=True, umap_init="spectral"`.
+
 ## How to Read a UMAP Image
 
 - Pixels with similar colors in space have similar UMAP features.
