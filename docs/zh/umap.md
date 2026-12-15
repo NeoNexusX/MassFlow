@@ -128,9 +128,9 @@ sample_ratio=1.0
 
 以下两张图对比了升级前（`UMAP 0.5.12`，`spectral` 初始化 + `SGD`）与当前默认配置（`UMAP 0.6.0`，`recursive` 初始化 + `Adam`，`umap_anchor_sample_size=4096`）在同一数据集上的首轮原始 RGB 空间图（未对齐色相或调整对比度）：
 
-![image-20261215203927087](https://official-oss.oss-cn-hongkong.aliyuncs.com/docs/image-20261215203927087.jpg)
+![9bd2e871dda061ac9874f8f7f4b66c41](https://official-oss.oss-cn-hongkong.aliyuncs.com/docs/9bd2e871dda061ac9874f8f7f4b66c41.png)
 
-![image-20261215203906633](https://official-oss.oss-cn-hongkong.aliyuncs.com/docs/image-20261215203906633.jpg)
+![3799838df8aeae7cc16da44fee9c2749](https://official-oss.oss-cn-hongkong.aliyuncs.com/docs/3799838df8aeae7cc16da44fee9c2749.png)
 
 升级为 `UMAP 0.6.0` 默认流程后，由于初始化方式与布局优化器不同，嵌入坐标轴的方向与极性会发生变化，因此空间图的整体配色与旧版不同；但组织内部的空间层次、细微结构与区域边界保持一致。如需启用旧版布局流程，可设置 `umap_compatibility_layout=True, umap_init="spectral"`。
 
