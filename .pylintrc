@@ -1,0 +1,6 @@
+[FORMAT]
+max-line-length=150
+
+[MESSAGES CONTROL]
+# Skip missing docstring checks
+disable=missing-module-docstring,missing-function-docstring

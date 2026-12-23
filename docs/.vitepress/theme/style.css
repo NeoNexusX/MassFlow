@@ -1,0 +1,214 @@
+/**
+ * Customize default theme styling by overriding CSS variables:
+ * https://github.com/vuejs/vitepress/blob/main/src/client/theme-default/styles/vars.css
+ */
+
+/**
+ * Colors
+ *
+ * Each colors have exact same color scale system with 3 levels of solid
+ * colors with different brightness, and 1 soft color.
+ *
+ * - `XXX-1`: The most solid color used mainly for colored text. It must
+ *   satisfy the contrast ratio against when used on top of `XXX-soft`.
+ *
+ * - `XXX-2`: The color used mainly for hover state of the button.
+ *
+ * - `XXX-3`: The color for solid background, such as bg color of the button.
+ *   It must satisfy the contrast ratio with pure white (#ffffff) text on
+ *   top of it.
+ *
+ * - `XXX-soft`: The color used for subtle background such as custom container
+ *   or badges. It must satisfy the contrast ratio when putting `XXX-1` colors
+ *   on top of it.
+ *
+ *   The soft color must be semi transparent alpha channel. This is crucial
+ *   because it allows adding multiple "soft" colors on top of each other
+ *   to create an accent, such as when having inline code block inside
+ *   custom containers.
+ *
+ * - `default`: The color used purely for subtle indication without any
+ *   special meanings attached to it such as bg color for menu hover state.
+ *
+ * - `brand`: Used for primary brand colors, such as link text, button with
+ *   brand theme, etc.
+ *
+ * - `tip`: Used to indicate useful information. The default theme uses the
+ *   brand color for this by default.
+ *
+ * - `warning`: Used to indicate warning to the users. Used in custom
+ *   container, badges, etc.
+ *
+ * - `danger`: Used to show error, or dangerous message to the users. Used
+ *   in custom container, badges, etc.
+ * -------------------------------------------------------------------------- */
+
+:root {
+  --vp-c-default-1: var(--vp-c-gray-1);
+  --vp-c-default-2: var(--vp-c-gray-2);
+  --vp-c-default-3: var(--vp-c-gray-3);
+  --vp-c-default-soft: var(--vp-c-gray-soft);
+
+  --vp-c-brand-1: var(--vp-c-indigo-1);
+  --vp-c-brand-2: var(--vp-c-indigo-2);
+  --vp-c-brand-3: var(--vp-c-indigo-3);
+  --vp-c-brand-soft: var(--vp-c-indigo-soft);
+
+  --vp-c-tip-1: var(--vp-c-brand-1);
+  --vp-c-tip-2: var(--vp-c-brand-2);
+  --vp-c-tip-3: var(--vp-c-brand-3);
+  --vp-c-tip-soft: var(--vp-c-brand-soft);
+
+  --vp-c-warning-1: var(--vp-c-yellow-1);
+  --vp-c-warning-2: var(--vp-c-yellow-2);
+  --vp-c-warning-3: var(--vp-c-yellow-3);
+  --vp-c-warning-soft: var(--vp-c-yellow-soft);
+
+  --vp-c-danger-1: var(--vp-c-red-1);
+  --vp-c-danger-2: var(--vp-c-red-2);
+  --vp-c-danger-3: var(--vp-c-red-3);
+  --vp-c-danger-soft: var(--vp-c-red-soft);
+}
+
+/**
+ * Component: Button
+ * -------------------------------------------------------------------------- */
+
+:root {
+  --vp-button-brand-border: transparent;
+  --vp-button-brand-text: var(--vp-c-white);
+  --vp-button-brand-bg: var(--vp-c-brand-3);
+  --vp-button-brand-hover-border: transparent;
+  --vp-button-brand-hover-text: var(--vp-c-white);
+  --vp-button-brand-hover-bg: var(--vp-c-brand-2);
+  --vp-button-brand-active-border: transparent;
+  --vp-button-brand-active-text: var(--vp-c-white);
+  --vp-button-brand-active-bg: var(--vp-c-brand-1);
+}
+
+/**
+ * Component: Home
+ * -------------------------------------------------------------------------- */
+
+:root {
+  --vp-home-hero-name-color: transparent;
+  --vp-home-hero-name-background: -webkit-linear-gradient(
+    120deg,
+    #bd34fe 30%,
+    #41d1ff
+  );
+
+  --vp-home-hero-image-background-image: linear-gradient(
+    -45deg,
+    #bd34fe 50%,
+    #47caff 50%
+  );
+  --vp-home-hero-image-filter: blur(44px);
+}
+
+@media (min-width: 640px) {
+  :root {
+    --vp-home-hero-image-filter: blur(56px);
+  }
+}
+
+@media (min-width: 960px) {
+  :root {
+    --vp-home-hero-image-filter: blur(68px);
+  }
+}
+
+/**
+ * Component: Custom Block
+ * -------------------------------------------------------------------------- */
+
+:root {
+  --vp-custom-block-tip-border: transparent;
+  --vp-custom-block-tip-text: var(--vp-c-text-1);
+  --vp-custom-block-tip-bg: var(--vp-c-brand-soft);
+  --vp-custom-block-tip-code-bg: var(--vp-c-brand-soft);
+}
+
+/**
+ * Component: Algolia
+ * -------------------------------------------------------------------------- */
+
+.DocSearch {
+  --docsearch-primary-color: var(--vp-c-brand-1) !important;
+}
+
+/**
+ * Component: Mermaid
+ * -------------------------------------------------------------------------- */
+
+/*
+ * mermaid 给 svg 设的是 width:100% + max-width:<自然宽度>px，
+ * 所以当正文区比图更宽时，svg 的实际宽度会被卡在自然宽度上。
+ *
+ * 又因为 VitePress 的 base.css 把 svg 重置成了 display:block
+ * （base.css 中 img/svg/video/... { display: block }），
+ * 剩余空间全留在右侧，图就贴着容器左边。
+ *
+ * 块级盒子 + 确定宽度，用左右 auto 外边距均分剩余空间即可居中；
+ * text-align 对块级子元素无效，这里用不了。
+ */
+.mermaid svg {
+  margin-inline: auto;
+}
+
+/**
+ * Component: Home Hero Image
+ * -------------------------------------------------------------------------- */
+
+/*
+ * VitePress caps the hero image at 192/256/320px on both axes, which suits a
+ * square logo. Our hero art is a wide plot (1000x516), so it hits the width
+ * cap first and renders far smaller than the space allows.
+ *
+ * The caps live in a scoped rule -- `.VPHero[data-v-hash] .image-src`, weight
+ * 0,3,0 -- so these overrides need a fourth class to win regardless of the
+ * order the stylesheets happen to load in.
+ *
+ * Each cap is paired with `100%` through min(): between 960px and 1280px the
+ * image column is squeezed by the headline beside it (240px wide at a 960px
+ * viewport), and a fixed pixel cap there would push the artwork over the text
+ * and past the right edge of the screen.
+ */
+.VPHome .VPHero .image-container .image-src {
+  max-width: min(300px, 100%);
+  max-height: none;
+}
+
+/*
+ * The glow behind the image is a circle sized to the old square cap. Track the
+ * image instead: width follows the same min(), and aspect-ratio derives the
+ * height so it never becomes a tall ellipse behind a wide picture.
+ */
+.VPHome .VPHero .image-container .image-bg {
+  width: min(260px, 88%);
+  height: auto;
+  aspect-ratio: 1.6;
+}
+
+@media (min-width: 640px) {
+  .VPHome .VPHero .image-container .image-src {
+    max-width: min(400px, 100%);
+  }
+
+  .VPHome .VPHero .image-container .image-bg {
+    width: min(340px, 88%);
+  }
+}
+
+@media (min-width: 960px) {
+  .VPHome .VPHero .image-container .image-src {
+    /* max() keeps VitePress's original 320px floor in the 960-1150px band,
+     * where the image column is at its narrowest, so this override is never
+     * a downgrade on any viewport. */
+    max-width: max(320px, min(560px, 100%));
+  }
+
+  .VPHome .VPHero .image-container .image-bg {
+    width: min(470px, 88%);
+  }
+}
