@@ -376,11 +376,10 @@ seg = SegmentationPipeline(
 
 ### 6.2 运行 UMAP 和 KMeans
 
-第一次使用时，可以先运行默认参数：
+使用默认聚类参数，并传入 `show=True` 在 Notebook 中显示 KMeans 图。
 
 ```
-result = seg.run_umap_kmeans(
-)
+result = seg.run_umap_kmeans(show=True)
 ```
 
 运行完成后，可以继续查看类别编号与图中颜色的对应关系：
