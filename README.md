@@ -2,110 +2,143 @@
 
 English | [简体中文](README_CN.md)
 
-MassFlow is a modular preprocessing and data management framework for Mass Spectrometry Imaging (MSI) data.
+MassFlow is a modular, high-performance preprocessing and data management framework for Mass Spectrometry Imaging (MSI) data.
 
-## Get the code
+## Project structure
+
+```
+MassFlow/                        # uv workspace root
+├── src/massflow/                # Core MSI framework (massflow package)
+│   ├── data_manager/            # Data managers (MSDataManager, MSDataManagerImzML)
+│   ├── module/                  # Core data models
+│   │   ├── spectrum.py          # Spectrum base type
+│   │   ├── spectrum_imzml.py    # ImzML spectrum with lazy loading
+│   │   ├── mass_spectrum_set.py # Collection of spectra
+│   │   └── ms_meta_data.py      # Metadata structures (ImzMlMetaData, …)
+│   ├── preprocess/              # Preprocessing pipeline
+│   │   ├── api.py               # Chainable task registration API (PreprocessorAPI)
+│   │   ├── preprocessor.py      # Pipeline executor (Preprocessor)
+│   │   └── flat_pre_fun.py      # Flat-array preprocessing (FlatPreprocess)
+│   ├── r_preprocess/            # R/Cardinal adapter
+│   └── tools/                   # Utility functions
+├── mzorbit/                     # Agent layer workspace member (mzorbit package)
+│   └── README.md                # mzorbit developer guide
+├── tests/                       # massflow test suite
+├── docs/                        # VitePress documentation (en + zh)
+├── main.py                      # Quick smoke-test entry point
+├── pyproject.toml               # massflow package + workspace root config
+├── uv.lock                      # Locked dependency graph (commit this)
+└── LICENSE
+```
+
+### Workspace layout
+
+```
+massflow  (src/massflow)  ←── core framework, no agent knowledge
+    ▲
+    │ depends on
+mzorbit  (mzorbit/) ←── agent layer: tools, MCP server, annotation
+```
+
+Both packages share a single `uv.lock` managed by the workspace root.
+
+---
+
+## Online documentation
+
+https://neonexusx.github.io/MassFlow/
+
+---
+
+## Quick start (development)
+
+### 1. Install uv
 
 ```bash
-# Clone the repository
-git clone https://github.com/NeoNexusX/MassFlow.git
-cd MassFlow
-```
+# macOS / Linux
+curl -LsSf https://astral.sh/uv/install.sh | sh
 
-## Online Documentation
-
-Online Documentation: https://neonexusx.github.io/MassFlow/
-
-## Project Structure
-
-```
-MassFlow/
-├── .github/                 # GitHub configuration (Issue templates, Workflows)
-├── .vscode/                 # VSCode configuration
-├── data/                    # Example data
-├── docs/                    # Documentation (VitePress)
-│   ├── en/
-│   └── zh/
-├── logs/                    # Runtime logs
-├── src/
-│   └── massflow/            # Core source code
-│       ├── data_manager/         # Data managers (MSDataManager, MSDataManagerImzML)
-│       ├── module/               # Core data models
-│       │   ├── spectrum.py       # Spectrum base type
-│       │   ├── spectrum_imzml.py # ImzML spectrum with lazy loading
-│       │   ├── mass_spectrum_set.py  # Collection of spectra
-│       │   ├── ms_meta_data.py       # Metadata structures (ImzMlMetaData, etc.)
-│       │   └── ...
-│       ├── preprocess/              # Preprocessing pipeline
-│       │   ├── api.py               # Chainable task registration API (PreprocessorAPI)
-│       │   ├── preprocessor.py      # Pipeline executor (Preprocessor)
-│       │   ├── flat_pre_fun.py      # Flat-array preprocessing (FlatPreprocess)
-│       │   └── ...
-│       ├── r_preprocess/       # R/Cardinal adapter
-│       └── tools/              # Utility functions
-├── tests/                   # Test cases
-├── LICENSE
-├── main.py
-├── package.json
-├── pyproject.toml           # Project configuration and dependencies
-└── README.md
-```
-
-## Development & Contribution
-
-### Quick Dev Start
-
-It is recommended to run the following code (main.py) directly to verify data loading:
-
-```bash
-# Close conda first:
-conda deactivate
-
-# Install uv:
-please follow :https://docs.astral.sh/uv/getting-started/installation/
-
-# For Example:
-# Linux && macOS:
-curl -LsSf https://astral.sh/uv/install.sh | sh 
-# Windows:
+# Windows
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
 
-# Install dependencies:
-uv sync 
-uv pip install -e .
+### 2. Clone and sync
 
-# Install optional R backend dependencies (requires local R):
-uv sync --extra r
+```bash
+git clone --recurse-submodules https://github.com/NeoNexusX/MassFlow.git
+cd MassFlow
+uv sync --all-packages --extra mcp
+```
 
-#run the code
+`uv sync --all-packages` installs **both** `massflow` and `mzorbit` (a git submodule; run
+`git submodule update --init` if you cloned without `--recurse-submodules`) as editable
+packages; `--extra mcp` adds the MCP server. A plain `uv sync` installs only `massflow` and
+**removes** `mzorbit` from `.venv`, so always re-sync with these flags.
+
+### 3. Optional extras
+
+```bash
+# R/Cardinal backend (requires a local R installation)
+uv sync --all-packages --extra mcp --extra r
+```
+
+### 4. Smoke test
+
+```bash
 uv run python main.py
 ```
 
-- Default installation (`uv sync`) does not include R/Cardinal backend dependencies.
-- If you need Cardinal backend (`backend="cardinal"`), install extra dependency group `r` and make sure R is installed and available in PATH (or set `R_HOME`).
+---
 
-- please read Contribution Guide: `docs/en/contribution.md` and `docs/zh/contribution.md`  first 
-- Naming Conventions: `docs/en/naming-conventions.md` and `docs/zh/naming-conventions.md`
-- Commit Convention: Conventional Commits (e.g., `feat:`, `fix:`, `docs:`, `refactor:`, `test:`)
-- Recommended Extensions: Python, Pylance, Pylint, H5Web
+## Running tests
+
+```bash
+# massflow core tests
+uv run pytest tests/
+
+# mzorbit tests
+uv run --package mzorbit pytest mzorbit/tests/
+
+# All tests in one shot
+uv run pytest tests/ mzorbit/tests/
+```
+
+---
+
+## mzorbit (agent layer)
+
+`mzorbit` is the agent interface on top of MassFlow. It provides:
+
+- An MCP server (`mzorbit-mcp-server`) exposing evaluation, preprocessing and analysis tools to MCP clients such as opencode, Claude Code and Codex
+- Three agent skills in `.claude/skills/` (`msi-dataset-evaluation`, `msi-preprocessing`, `msi-spatial-analysis`) that hold the workflows
+
+Setup for opencode (skills + MCP): [docs/en/agent_setup.md](docs/en/agent_setup.md) ([中文](docs/zh/agent_setup.md)). Tool reference and
+other clients: [mzorbit/README.md](mzorbit/README.md).
+
+---
+
+## Development guidelines
+
+- **Commit convention**: Conventional Commits — `feat:`, `fix:`, `docs:`, `refactor:`, `test:`
+- **Naming conventions**: see `docs/en/naming-conventions.md` / `docs/zh/naming-conventions.md`
+- **Contribution guide**: see `docs/en/contribution.md` / `docs/zh/contribution.md`
+- **Recommended VS Code extensions**: Python, Pylance, Pylint, H5Web
+- **R backend**: only needed when using `backend="cardinal"`. Set `R_HOME` if R is not on `PATH`.
+
+---
 
 ## License
 
-This project is licensed under the GNU General Public License v3.0 - see the [LICENSE](LICENSE) file for details.
+GNU General Public License v3.0 — see [LICENSE](LICENSE).
+
+---
 
 ## References
 
-- MATLAB Mass Spectrometry Preprocessing: https://www.mathworks.com/help/bioinfo/ug/preprocessing-raw-mass-spectrometry-data.html
-- Cardinal MSI: https://cardinalmsi.org/
-  - Cardinal  Guide Book;https://bioconductor.org/packages/devel/bioc/vignettes/Cardinal/inst/doc/Cardinal3-guide.html
-  - Cardinal  Github：https://github.com/kuwisdelu/Cardinal
-  - Matter Github：https://github.com/kuwisdelu/matter
-- PyOpenMS: https://pyopenms.readthedocs.io/
-  - github：https://github.com/OpenMS/OpenMS
-  - docs：https://github.com/OpenMS/OpenMS-docs
-  - contributing libraries ：https://github.com/OpenMS/contrib
-  - Flash APP ：https://github.com/OpenMS/FLASHApp
+- [MATLAB Mass Spectrometry Preprocessing](https://www.mathworks.com/help/bioinfo/ug/preprocessing-raw-mass-spectrometry-data.html)
+- [Cardinal MSI](https://cardinalmsi.org/) · [Guide](https://bioconductor.org/packages/devel/bioc/vignettes/Cardinal/inst/doc/Cardinal3-guide.html) · [GitHub](https://github.com/kuwisdelu/Cardinal)
+- [PyOpenMS](https://pyopenms.readthedocs.io/) · [GitHub](https://github.com/OpenMS/OpenMS)
 
 ## Feedback
 
-For support or to report issues, please open an issue on the GitHub repository.
+Open an issue on the [GitHub repository](https://github.com/NeoNexusX/MassFlow/issues).

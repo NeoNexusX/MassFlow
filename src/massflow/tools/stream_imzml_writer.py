@@ -7,8 +7,6 @@ Main optimizations:
 5. Remove rounding operation (rounding in compression mode)
 """
 
-from __future__ import print_function
-
 import os
 import uuid as uuid_module
 from collections import namedtuple, OrderedDict
@@ -18,13 +16,17 @@ import numpy as np
 from wheezy.template import Engine, CoreExtension, DictLoader
 from pyimzml.compression import NoCompression
 
+from massflow.tools.logger import get_logger
+
+logger = get_logger("massflow.tools.stream_imzml_writer")
+
 _Spectrum = namedtuple(
     "_Spectrum",
     "coords mz_len mz_offset mz_enc_len int_len int_offset int_enc_len mz_min mz_max mz_base int_base int_tic userParams",
 )
 
 IMZML_TEMPLATE = """\
-@require(uuid, sha1sum, mz_data_type, int_data_type, run_id, spectra, mode, obo_codes, obo_names, mz_compression, int_compression, polarity, spec_type, scan_direction, scan_pattern, scan_type, line_scan_direction)
+@require(uuid, sha1sum, mz_data_type, int_data_type, run_id, spectra, mode, obo_codes, obo_names, mz_compression, int_compression, polarity, spec_type, scan_direction_accession, scan_direction_name, scan_pattern_accession, scan_pattern_name, scan_type_accession, scan_type_name, line_scan_direction_accession, line_scan_direction_name)
 <?xml version="1.0" encoding="ISO-8859-1"?>
 <mzML xmlns="http://psi.hupo.org/ms/mzml" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://psi.hupo.org/ms/mzml http://psidev.info/files/ms/mzML/xsd/mzML1.1.0_idx.xsd" version="1.1">
   <cvList count="2">
@@ -87,10 +89,18 @@ IMZML_TEMPLATE = """\
 
   <scanSettingsList count="1">
     <scanSettings id="scanSettings1">
-      <cvParam cvRef="IMS" accession="IMS:@obo_codes[scan_direction]" name="@obo_names[scan_direction]" value=""/>
-      <cvParam cvRef="IMS" accession="IMS:@obo_codes[scan_pattern]" name="@obo_names[scan_pattern]" value=""/>
-      <cvParam cvRef="IMS" accession="IMS:@obo_codes[scan_type]" name="@obo_names[scan_type]" value=""/>
-      <cvParam cvRef="IMS" accession="IMS:@obo_codes[line_scan_direction]" name="@obo_names[line_scan_direction]" value=""/>
+      @if scan_direction_accession is not None:
+      <cvParam cvRef="IMS" accession="IMS:@scan_direction_accession" name="@scan_direction_name" value=""/>
+      @end
+      @if scan_pattern_accession is not None:
+      <cvParam cvRef="IMS" accession="IMS:@scan_pattern_accession" name="@scan_pattern_name" value=""/>
+      @end
+      @if scan_type_accession is not None:
+      <cvParam cvRef="IMS" accession="IMS:@scan_type_accession" name="@scan_type_name" value=""/>
+      @end
+      @if line_scan_direction_accession is not None:
+      <cvParam cvRef="IMS" accession="IMS:@line_scan_direction_accession" name="@line_scan_direction_name" value=""/>
+      @end
       <cvParam cvRef="IMS" accession="IMS:1000042" name="max count of pixels x" value="@{(max(s.coords[0] for s in spectra))!!s}"/>
       <cvParam cvRef="IMS" accession="IMS:1000043" name="max count of pixels y" value="@{(max(s.coords[1] for s in spectra))!!s}"/>
     </scanSettings>
@@ -242,10 +252,6 @@ class ImzMLWriter:
         # Polarity setting
         self._set_polarity(polarity)
 
-        # Pre-calculate dtype byte sizes
-        self._mz_itemsize = self.mz_dtype.itemsize
-        self._int_itemsize = self.intensity_dtype.itemsize
-
     @staticmethod
     def _np_type_to_name(dtype: np.dtype) -> str:
         """Convert numpy dtype to imzML specification name"""
@@ -270,71 +276,54 @@ class ImzMLWriter:
                 f"Invalid polarity: {polarity}. Must be 'positive', 'negative', or None"
             )
 
-    def _write_binary_fast(
-        self, data: np.ndarray, target_dtype: np.dtype
+    @staticmethod
+    def _as_contiguous(data: np.ndarray, target_dtype: np.dtype) -> np.ndarray:
+        """Convert dtype and layout only when necessary (zero-copy otherwise)."""
+        if data.dtype != target_dtype:
+            data = data.astype(target_dtype, copy=False)
+        if not data.flags["C_CONTIGUOUS"]:
+            data = np.ascontiguousarray(data)
+        return data
+
+    def _write_array(
+        self, data: np.ndarray, target_dtype: np.dtype, compression: Any
     ) -> Tuple[int, int, int]:
         """
         Fast binary write - Core optimization method
 
         Optimization strategies:
-        1. Use np.asarray instead of np.array to avoid unnecessary copying
-        2. If dtype matches and array is C-contiguous, directly use data.data buffer
+        1. Convert dtype / make C-contiguous only when necessary
+        2. Uncompressed data is written straight from the array buffer
         3. Skip rounding operation in compression
 
         Returns: (offset, length, encoded_length)
         """
         offset = self.ibd.tell()
+        data = self._as_contiguous(data, target_dtype)
 
-        # Smart type conversion: Create new array only when necessary
-        if data.dtype != target_dtype:
-            data = data.astype(target_dtype, copy=False)
-
-        # Ensure C-contiguous (most numpy arrays already are)
-        if not data.flags["C_CONTIGUOUS"]:
-            data = np.ascontiguousarray(data)
-
-        if isinstance(self.mz_compression, NoCompression):
+        if isinstance(compression, NoCompression):
             # Fast path: avoid allocating an intermediate bytes object.
             self.ibd.write(memoryview(data))
             return offset, len(data), data.nbytes
 
         # Compressed path
-        raw_bytes = self.mz_compression.compress(data.tobytes())
+        raw_bytes = compression.compress(data.tobytes())
         self.ibd.write(raw_bytes)
         return offset, len(data), len(raw_bytes)
 
     def _write_mz(self, mzs: np.ndarray) -> Tuple[int, int, int]:
         """Write m/z array"""
-        return self._write_binary_fast(mzs, self.mz_dtype)
+        return self._write_array(mzs, self.mz_dtype, self.mz_compression)
 
     def _write_intensities(self, intensities: np.ndarray) -> Tuple[int, int, int]:
         """Write intensity array"""
-        offset = self.ibd.tell()
-
-        # Smart type conversion
-        if intensities.dtype != self.intensity_dtype:
-            intensities = intensities.astype(self.intensity_dtype, copy=False)
-
-        if not intensities.flags["C_CONTIGUOUS"]:
-            intensities = np.ascontiguousarray(intensities)
-
-        if isinstance(self.intensity_compression, NoCompression):
-            # Fast path: avoid allocating an intermediate bytes object.
-            self.ibd.write(memoryview(intensities))
-            return offset, len(intensities), intensities.nbytes
-
-        raw_bytes = self.intensity_compression.compress(intensities.tobytes())
-        self.ibd.write(raw_bytes)
-        return offset, len(intensities), len(raw_bytes)
+        return self._write_array(intensities, self.intensity_dtype, self.intensity_compression)
 
     def _write_uncompressed_block(
         self, data: np.ndarray, target_dtype: np.dtype
     ) -> Tuple[int, np.ndarray]:
         """Write a contiguous ndarray block via memoryview and return start offset + normalized array."""
-        if data.dtype != target_dtype:
-            data = data.astype(target_dtype, copy=False)
-        if not data.flags["C_CONTIGUOUS"]:
-            data = np.ascontiguousarray(data)
+        data = self._as_contiguous(data, target_dtype)
         offset = self.ibd.tell()
         self.ibd.write(memoryview(data))
         return offset, data
@@ -492,11 +481,7 @@ class ImzMLWriter:
         elif self.mode == "processed":
             is_continuous = False
         else:
-            if mz_flat is None:
-                raise ValueError("mz_flat cannot be None for auto mode in swap_flat_out2disk")
-
             self._update_auto_mode_from_flat(mz_flat, lengths)
-
             is_continuous = self._auto_detected_mode == "continuous"
 
         mz_bytes_per_elem = self.mz_dtype.itemsize
@@ -508,18 +493,11 @@ class ImzMLWriter:
             np.cumsum(lengths[:-1], dtype=np.int64, out=cumulative_lengths[1:])
 
         if is_continuous:
-            # Continuous mode
-            if getattr(self, "first_mz", None) is None:
-                if mz_flat is None:
-                    raise ValueError(
-                        "mz_flat cannot be None for first spectrum in continuous mode")
-                # Write shared m/z array exactly once
-                self.first_mz = self._write_binary_fast(mz_flat, self.mz_dtype)
+            # Continuous mode: write the shared m/z array exactly once
+            if self.first_mz is None:
+                self.first_mz = self._write_mz(mz_flat)
 
-            first_mz = self.first_mz
-            if first_mz is None:
-                raise ValueError("first_mz is unexpectedly None in continuous mode")
-            mz_offset_shared, mz_len_shared, mz_enc_len_shared = first_mz
+            mz_offset_shared, mz_len_shared, mz_enc_len_shared = self.first_mz
             mz_offsets = np.full(num_spectra, mz_offset_shared, dtype=np.int64)
             mz_lens = np.full(num_spectra, mz_len_shared, dtype=np.int64)
             mz_enc_lens = np.full(num_spectra, mz_enc_len_shared, dtype=np.int64)
@@ -533,11 +511,6 @@ class ImzMLWriter:
 
         else:
             # Processed / auto mode
-            if mz_flat is None:
-                raise ValueError(
-                    "mz_flat cannot be None for processed data in swap_flat_out2disk"
-                )
-
             mz_start_offset, mz_flat = self._write_uncompressed_block(
                 mz_flat, self.mz_dtype
             )
@@ -602,8 +575,10 @@ class ImzMLWriter:
             "meandering": "1000410",
             "one_way": "1000411",
             "random_access": "1000412",
+            "flyback": "1000413",
             "horizontal_line": "1000480",
             "vertical_line": "1000481",
+            "no_direction": "1000404",
         }
         obo_names = {
             "line_bottom_up": "linescan bottom up",
@@ -617,8 +592,10 @@ class ImzMLWriter:
             "meandering": "meandering",
             "one_way": "one way",
             "random_access": "random access",
+            "flyback": "flyback",
             "horizontal_line": "horizontal line scan",
             "vertical_line": "vertical line scan",
+            "no_direction": "no direction",
         }
 
         uuid = ("{%s}" % self.uuid).upper()
@@ -638,10 +615,32 @@ class ImzMLWriter:
         mz_compression = self.mz_compression.name
         int_compression = self.intensity_compression.name
         polarity = self.polarity
-        scan_direction = self.scan_direction
-        scan_pattern = self.scan_pattern
-        scan_type = self.scan_type
-        line_scan_direction = self.line_scan_direction
+
+        def _resolve_cv(value: Optional[str], field_name: str) -> Tuple[Optional[str], Optional[str]]:
+            """Look up (accession, name) for a category short key.
+
+            The IMS scan_* category terms are a finite, closed vocabulary and
+            obo_codes/obo_names enumerate it. Still, fall back to omitting the
+            cvParam rather than raising KeyError so an unmapped value (a
+            future OBO term, or a manually-set meta field) degrades to
+            "not written" instead of aborting the whole export.
+            """
+            if value is None:
+                return None, None
+            accession = obo_codes.get(value)
+            if accession is None:
+                logger.warning(
+                    f"Unrecognized {field_name} value {value!r}; omitting cvParam from scanSettings."
+                )
+                return None, None
+            return accession, obo_names.get(value)
+
+        scan_direction_accession, scan_direction_name = _resolve_cv(self.scan_direction, "scan_direction")
+        scan_pattern_accession, scan_pattern_name = _resolve_cv(self.scan_pattern, "scan_pattern")
+        scan_type_accession, scan_type_name = _resolve_cv(self.scan_type, "scan_type")
+        line_scan_direction_accession, line_scan_direction_name = _resolve_cv(
+            self.line_scan_direction, "line_scan_direction"
+        )
 
         self.xml.write(self.imzml_template.render(locals()))
 
