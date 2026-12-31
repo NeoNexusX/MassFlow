@@ -1,0 +1,72 @@
+SpatialXomics Non-Commercial License v1.0 (SXO-NCL-1.0)
+
+1. Scope
+
+This license covers the code, build scripts and compiled forms of the
+MassFlow compute engine in this repository (the Software).
+Each copyright holder grants only the rights they control.
+
+Third-party components and independent programs retain their own licenses.
+This license does not cover datasets, analysis results or publications.
+It grants no trademark rights or permission to use the SpatialXomics,
+Kawaru or MassFlow names or logos to imply endorsement.
+
+2. Non-commercial use
+
+Subject to these terms, you may use, copy, study, modify and distribute the
+Software worldwide, without charge, for non-commercial purposes. You may
+also run it as a non-commercial network service. Examples include personal
+study, teaching and research conducted for non-commercial purposes.
+
+Commercial use requires separate, prior written permission from the relevant
+rights holders. Commercial use means use for business advantage or monetary
+compensation. It includes selling copies, providing paid hosting, analysis or
+deployment services, incorporating the Software into a commercial product,
+and running it in a company's internal production environment, even if end
+users pay nothing.
+
+3. Sharing copies and changes
+
+When you distribute the Software, whether in source or compiled form, keep
+the copyright and attribution notices, include this license, and provide
+each recipient with the corresponding source free of charge, either with
+the copy or by a direct download link.
+
+When you distribute a modified version or make it available over a network,
+identify your changes and their dates and license the entire modified
+version under these same terms. Each recipient receives the rights in
+section 2 directly from the respective rights holders. You may not impose
+additional restrictions on those rights.
+
+4. Network access and corresponding source
+
+If users interact with your modified version over a network, provide all
+such users with a prominent link to download the corresponding source and
+this license free of charge for as long as that version is available. Show
+the link in the user interface. For an API without a user interface, provide
+the link in its responses or in API documentation accessible to all such
+users. This applies even if you distribute no separate copy.
+
+Corresponding source means the editable source of the exact version provided
+or deployed, including your changes, dependency manifests, lockfiles, build
+scripts and instructions needed to build and run the Software. Minified
+files alone are insufficient. Exclude credentials, private data and the
+source of independent services. Private changes that you neither distribute
+nor make available to other users need not be shared.
+
+5. Termination
+
+If you breach these terms, your rights under this license end automatically.
+This does not affect the rights of recipients who comply with these terms
+or any rights that applicable law grants independently of this license.
+
+6. Warranty and liability
+
+To the extent permitted by law, the Software is provided "as is", without
+express or implied warranties, including fitness for a particular purpose
+and non-infringement. To the same extent, the copyright holders and
+contributors are not liable for losses arising from use of the Software
+or inability to use it.
+
+The English text governs if a translation differs.
+For commercial licensing inquiries, contact jydong@xmu.edu.cn.
