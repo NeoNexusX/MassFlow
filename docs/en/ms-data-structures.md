@@ -186,6 +186,24 @@ dm.close()
 - imzML files are complete after `close()`. The output folder must exist. `MSDataManagerImzML` can also write single spectra with `add_spectrum(mz, intensity, coordinates)`. It does not compute the SHA-1 checksum of the `.ibd` file or the *m/z* range, base peak, and total ion current of each spectrum; the imzML file contains 0 in their place.
 - For Zarr, open `MSDataManagerZarr` with `mode="w"` and call `finalize()` before closing; a file that has not been finalized cannot be read. Missing folders are created. Processed data may contain spectra without points; in continuous data, every spectrum must have as many points as the shared *m/z* axis. An example is given in [MassFlow Metadata](./metadata.md#copying-metadata-to-an-output).
 
+### Exporting to imzML
+
+`export_imzml` converts spectra Zarr data and the ion-image formats to imzML, for example to open the results in other programs:
+
+```python
+from massflow.data_manager import IonImageDataManagerZarr
+from massflow.tools.export_imzml import export_imzml
+
+with IonImageDataManagerZarr(filepath="data/example_ion_image.zarr", mode="r") as source:
+    imzml_path = export_imzml(source, "output/exported.imzML")
+```
+
+- The function returns the path of the imzML file. Missing folders are created, and the source stays open.
+- The spectrum type, polarity, and scan settings are taken from the source; other metadata are not included. As in every imzML file that MassFlow writes, the checksum and the statistics of the spectra are 0.
+- `batch_size` (default `256`) is the number of spectra written at once. With `mask`, an array of shape `(height, width)`, only the pixels with a value other than 0 are exported.
+- Ion-image data are first rearranged in a temporary file, which is as large as the intensities of the output. `temp_dir` sets its folder.
+- An imzML file is also accepted as the source, but it cannot be overwritten.
+
 ## Ion-Image Managers
 
 The classes above are organized by spectrum. Aligned data can also be stored by ion, which makes it fast to read the image of one *m/z* value. `IonImageDataManagerBinary`, `IonImageDataManagerH5`, and `IonImageDataManagerZarr` read these formats with `get_ion_image()`, `get_ion_vector()`, and `get_ion_block()`. See [Loading and Plotting Ion Images](./ion_image_visualization.md).

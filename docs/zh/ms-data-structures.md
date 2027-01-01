@@ -186,6 +186,24 @@ dm.close()
 - imzML 文件在调用 `close()` 后才完整。输出文件夹必须已经存在。`MSDataManagerImzML` 也可以用 `add_spectrum(mz, intensity, coordinates)` 逐条写出谱图。它不计算 `.ibd` 文件的 SHA-1 校验和，也不计算每条谱图的 *m/z* 范围、基峰和总离子流，这些值在 imzML 中写为 0。
 - 写出 Zarr 时，用 `mode="w"` 创建 `MSDataManagerZarr`，并在关闭前调用 `finalize()`；没有调用 `finalize()` 的文件无法读取。不存在的文件夹会自动创建。processed 数据可以包含没有数据点的谱图；continuous 数据中每条谱图的点数必须与共享 *m/z* 轴相同。示例见 [MassFlow 元数据](./metadata.md#把元数据复制到输出)。
 
+### 导出为 imzML
+
+`export_imzml` 可以把谱图 Zarr 数据和离子图格式转换为 imzML，例如用于在其他软件中打开结果：
+
+```python
+from massflow.data_manager import IonImageDataManagerZarr
+from massflow.tools.export_imzml import export_imzml
+
+with IonImageDataManagerZarr(filepath="data/example_ion_image.zarr", mode="r") as source:
+    imzml_path = export_imzml(source, "output/exported.imzML")
+```
+
+- 函数返回 imzML 文件的路径。不存在的文件夹会自动创建，源数据保持打开。
+- 谱图类型、离子模式和扫描设置取自源数据，不包含其他元数据。与 MassFlow 写出的其他 imzML 一样，校验和与谱图统计值为 0。
+- `batch_size`（默认 `256`）是每次写出的谱图数量。设置 `mask`（形状为 `(height, width)` 的数组）时，只导出其中不为 0 的像素。
+- 离子图数据会先在临时文件中重新排列，该文件与输出的强度数据一样大，`temp_dir` 指定其所在文件夹。
+- 源数据也可以是 imzML 文件，但不能覆盖它。
+
 ## 离子图管理器
 
 上面的类都按谱图组织数据。对齐后的数据也可以按离子保存，这样读取某个 *m/z* 的图像会很快。`IonImageDataManagerBinary`、`IonImageDataManagerH5` 和 `IonImageDataManagerZarr` 用 `get_ion_image()`、`get_ion_vector()` 和 `get_ion_block()` 读取这些格式，详见 [离子图读取与绘制](./ion_image_visualization.md)。

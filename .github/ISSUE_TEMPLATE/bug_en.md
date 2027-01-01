@@ -24,7 +24,7 @@ Describe the actual behavior or output observed.
 ## Environment
 - OS: e.g., `macOS 14.x` / `Ubuntu 22.04`
 - Python version: e.g., `3.10`
-- MassFlow version/commit: e.g., `v0.1.5` or commit hash
+- MassFlow version/commit: e.g., `v0.2.0` or commit hash
 - Installation method: `pip` / source / other
 - Related dependency versions: e.g., `h5py`, `numpy`, `pandas`, etc.
 - Data scale/sample: e.g., `imzML file size / spectra count` (attach a sample if public)

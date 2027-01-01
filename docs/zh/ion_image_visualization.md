@@ -22,13 +22,12 @@
 本模块支持直接读取：
 
 - imzML 数据：`MSDataManagerImzML`；
+- MassFlow 谱图 Zarr 数据：`MSDataManagerZarr`；
 - MassFlow Binary 离子图数据：`IonImageDataManagerBinary`；
 - MassFlow H5 离子图数据：`IonImageDataManagerH5`；
 - MassFlow ion-image Zarr 数据：`IonImageDataManagerZarr`。
 
-这些函数不支持谱图 Zarr 数据（`MSDataManagerZarr`）。
-
-其中，imzML 可以让所有像素共用同一组 *m/z*，也可以让每个像素保存自己的峰列表；后者在文件信息中通常称为 `processed` 数据。对于这类数据，程序会在每条谱图中分别寻找目标 *m/z*。
+其中，imzML 和谱图 Zarr 可以让所有像素共用同一组 *m/z*，也可以让每个像素保存自己的峰列表；后者在文件信息中通常称为 `processed` 数据。对于这类数据，程序会在每条谱图中分别寻找目标 *m/z*。
 
 
 
@@ -51,11 +50,11 @@ massflow.tools.plot_ion_image.read_ion_image(
 - 参数：
   - `data_manager`：已经打开的数据。
   - `mz`：目标 *m/z*，必须填写。
-  - `batch_size`：imzML 每批读取的谱图数量，默认 `256`。值增大可能提高读取速度，同时增加内存占用。
-  - `mz_tolerance`：目标 m/z 两侧的绝对范围。保持 `None` 时只读取最接近目标值的一个位置；填写数值时，会把范围内的全部强度相加。该参数必须为非负数。
+  - `batch_size`：从 imzML 或谱图 Zarr 每批读取的谱图数量，默认 `256`。值增大可能提高读取速度，同时增加内存占用。离子图格式忽略该参数。
+  - `mz_tolerance`：目标 m/z 两侧的绝对范围。为 `None`（默认）时，只读取最接近目标值的一个位置，且该位置与目标值相差不能超过 10 ppm；填写数值时，会把范围内的全部强度相加。该参数必须为非负数。
 - 输出：
   - 一个形状为“图像高度 × 图像宽度”的二维矩阵；
-  - 未采集位置通常为 `0`。
+  - 未采集的位置和没有匹配峰的像素为 `0`。整张图都为 `0` 时，日志中会给出警告。
 
 ### plot_ion_image
 
@@ -194,7 +193,7 @@ TIC 图输出展示：
 
 ### 读取 MassFlow 离子图格式
 
-当数据已经保存为 Binary、H5 或 ion-image Zarr 时，不需要调用 `load_head_data()`。对于 imzML 数据，如果还没有调用过，本页的函数会自动调用。
+当数据已经保存为 Binary、H5 或 ion-image Zarr 时，不需要调用 `load_head_data()`。对于 imzML 和谱图 Zarr 数据，如果还没有调用过，本页的函数会自动调用。
 
 ```python
 from massflow.data_manager import IonImageDataManagerZarr
@@ -226,11 +225,11 @@ h5_dm = IonImageDataManagerH5(filepath="data/example.h5", mode="r")
 
 ```mermaid
 graph TD
-  A["打开 imzML 或离子图格式数据"] --> B["读取像素坐标和强度"]
+  A["打开谱图数据或离子图数据"] --> B["读取像素坐标和强度"]
   B --> C{"绘制哪一种图"}
   C -->|TIC 图| D["每个像素累加全部强度"]
   C -->|目标离子图| E{"是否设置 mz_tolerance"}
-  E -->|否| F["选择最接近目标值的 m/z"]
+  E -->|否| F["选择 10 ppm 以内最接近的 m/z"]
   E -->|是| G["累加目标范围内的全部强度"]
   D --> H["按像素坐标组成二维矩阵"]
   F --> H
@@ -250,8 +249,8 @@ mz_tolerance=None
 程序会选择最接近目标值的 *m/z*：
 
 - 对共享 *m/z* 轴数据，整份数据使用同一个最近位置；
-- 对 processed imzML，每条谱图分别寻找自己的最近位置；
-- 即使最近位置距离目标值较远，程序也不会自动拒绝，因此使用者应先确认实际 *m/z* 轴和仪器误差。
+- 对 processed 数据，每条谱图分别寻找自己的最近位置；
+- 只有与目标值相差不超过 10 ppm 的位置才会被使用，没有这种位置的像素为 `0`。如果整张图都是这种情况，日志中会给出警告，此时请检查目标值和实际 *m/z* 轴，或设置 `mz_tolerance`。
 
 ### 设置 mz_tolerance
 
@@ -268,7 +267,7 @@ mz_tolerance=0.01
 
 该范围包含边界。若范围内有多个 *m/z* 位置，它们的强度会相加；若没有任何位置，结果为 `0`。
 
-`mz_tolerance` 使用绝对 *m/z* 单位，当前函数没有 ppm 选项。若实验方法使用 ppm，需要先自行换算为目标 *m/z* 附近的绝对范围。
+`mz_tolerance` 使用绝对 *m/z* 单位。需要使用 ppm 时，请先换算：在 *m/z* 500 处，10 ppm 对应 `0.005`。
 
 ### 容差如何选择
 
@@ -281,6 +280,7 @@ mz_tolerance=0.01
 
 - 报错 `"'mz' is required"`：调用离子图函数时没有填写 `mz`。
 - 没有读取到任何像素：检查文件内容、`target_locs` 和数据是否成功打开。
+- 警告 `"Ion image is all zeros"`：容差范围内没有峰。请检查目标 *m/z*，或使用更大的 `mz_tolerance`。
 - 图片几乎全黑：尝试降低 `percentiles` 上限，并检查目标 *m/z* 是否存在。
 - 图片大面积饱和：提高 `percentiles` 上限，或检查是否存在极端高强度像素。
 
@@ -288,6 +288,7 @@ mz_tolerance=0.01
 
 - [`tools/plot_ion_image.py`](https://github.com/NeoNexusX/MassFlow/blob/main/src/massflow/tools/plot_ion_image.py)：离子图、TIC 读取和绘制公共函数
 - [`data_manager/ms_data_manager_imzml.py`](https://github.com/NeoNexusX/MassFlow/blob/main/src/massflow/data_manager/ms_data_manager_imzml.py)：imzML 数据读取
+- [`data_manager/ms_data_manager_zarr.py`](https://github.com/NeoNexusX/MassFlow/blob/main/src/massflow/data_manager/ms_data_manager_zarr.py)：谱图 Zarr 数据读取
 - [`data_manager/ion_image_data_manager_binary.py`](https://github.com/NeoNexusX/MassFlow/blob/main/src/massflow/data_manager/ion_image_data_manager_binary.py)：Binary 离子图数据
 - [`data_manager/ion_image_data_manager_h5.py`](https://github.com/NeoNexusX/MassFlow/blob/main/src/massflow/data_manager/ion_image_data_manager_h5.py)：H5 离子图数据
 - [`data_manager/ion_image_data_manager_zarr.py`](https://github.com/NeoNexusX/MassFlow/blob/main/src/massflow/data_manager/ion_image_data_manager_zarr.py)：ion-image Zarr 数据

@@ -89,7 +89,7 @@ benchmark 主要提供了一个代码运行时间的基准测试方法，包含�
 | 峰过滤 | `test_isotope_filter.py`、`test_adduct_filter.py`、`test_peak_filter.py`（统计过滤和同位素过滤） |
 | 预处理流程 | `test_async_pipeline.py`、`test_concurrency.py`、`test_main_plot.py`（示例脚本 `main.py`） |
 | 离子图 | `test_ion_image_binary.py`、`test_ion_image_h5.py`、`test_ion_image_h5_coordinates.py`、`test_ion_image_zarr.py`、`test_ion_image_dataloader_benchmark.py`、`test_plot_ion_image.py` |
-| UMAP 和 KMeans | `test_umap_kmeans.py` |
+| UMAP、KMeans 和区域掩码 | `test_umap_kmeans.py`、`test_region_mask.py` |
 | 工具函数 | `test_tools.py`、`test_logger.py` |
 
 ### 不需要示例数据的测试
@@ -99,7 +99,7 @@ benchmark 主要提供了一个代码运行时间的基准测试方法，包含�
 ```bash
 pytest tests/test_peak_kernels.py tests/test_isotope_filter.py tests/test_adduct_filter.py
 pytest tests/test_ms_data_manager_zarr.py tests/test_concurrency.py tests/test_main_plot.py
-pytest tests/test_ion_image_h5_coordinates.py tests/test_logger.py
+pytest tests/test_ion_image_h5_coordinates.py tests/test_logger.py tests/test_region_mask.py
 ```
 
 ### 需要示例数据的测试

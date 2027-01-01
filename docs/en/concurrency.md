@@ -179,7 +179,7 @@ The compute pool then receives the full effective budget, while reading and writ
 
 The effective budget is the smaller of the configured value and available CPU capacity. Detection considers logical cores, process CPU affinity where supported (the set of CPUs the process may use), and Linux cgroup v1/v2 quotas. The default base budget uses available logical cores; it is not automatically reduced to the performance-core count.
 
-Numba limits parallel computation through the calling thread's thread mask. The effective value is also capped by Numba's fixed thread-pool size. UMAP uses the compute allocation as well. When `random_state` is set, UMAP fits with one thread, so a larger budget does not make the fit faster.
+Numba limits parallel computation through the calling thread's thread mask. The effective value is also capped by Numba's fixed thread-pool size. UMAP uses the compute allocation as well. A fixed `random_state` does not change this, but the result of a seeded run depends on the number of threads: keep the budget the same when you compare such runs. Only with `umap_compatibility_layout=True` does UMAP fit with one thread when `random_state` is set, so that a larger budget does not make the fit faster.
 
 With a base budget, BLAS is limited to 1 thread. OpenMP uses its allocation in the `kmeans` phase and is limited to 1 in other phases. If the base budget is disabled but an `openmp` allocation is set, the corresponding OpenMP limit and single-thread BLAS limit still apply.
 

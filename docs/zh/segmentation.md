@@ -33,14 +33,30 @@ MassFlow 的组织区域划分通常需要经过“运行 → 查看结果 → �
 ```python
 massflow.segmentation.SegmentationPipeline.run_umap_kmeans(
     *,
-    sample_ratio: float = 0.1,
+    sample_ratio: float = 1.0,
     transform_batch_size: int | None = 1024,
     dpi: int = 600,
     save_images: bool = True,
     save_matrix: Literal["npz", "zarr"] | None = None,
     n_components: int = 3,
     umap_metric: str = "cosine",
+    n_neighbors: int = 15,
+    min_dist: float = 0.1,
+    spread: float = 1.0,
+    n_epochs: int | None = None,
+    learning_rate: float = 1.0,
+    umap_init: str | np.ndarray = "recursive",
+    umap_compatibility_layout: bool = False,
+    umap_anchor_sample_size: int = 4096,
+    umap_verbose: bool = False,
+    repulsion_strength: float = 1.0,
+    negative_sample_rate: int = 5,
     n_clusters: int = 10,
+    kmeans_init: KMeansInit = "k-means++",
+    n_init: int | Literal["auto"] = "auto",
+    max_iter: int = 300,
+    tol: float = 1e-4,
+    algorithm: Literal["lloyd", "elkan"] = "lloyd",
     random_state: int | None = None,
     show: bool = False,
 ) -> UmapKmeansResult
@@ -49,8 +65,11 @@ massflow.segmentation.SegmentationPipeline.run_umap_kmeans(
 - 功能：根据每个像素的质谱特征运行 UMAP 和 KMeans，并生成空间聚类结果。
 - 参数：本页主要关注 KMeans 相关参数：
   - `n_clusters`：类别数量，默认 `10`，当前支持 `1–20`。数值越大，区域划分越细，但同一组织区域也更可能被拆成多个小类；
-  - `random_state`：固定随机种子便于重复比较，但此时 UMAP 只用单线程运行，耗时更长；
-  - `transform_batch_size`：后续分批进行 UMAP 转换时，每批处理的像素数量，默认 `1024`。输入必须为正整数或 `None`（同样表示 `1024`）。数值越大可能更快，但占用更多内存，内存不足时可以适当减小。
+  - `n_init`：使用不同初始中心运行 KMeans 的次数，保留其中最好的结果。为 `"auto"`（默认）时，`kmeans_init="k-means++"` 和给定中心运行一次，`"random"` 和函数运行十次；
+  - `kmeans_init`：初始中心的选取方式，默认 `"k-means++"`。也可以使用 `"random"`、形状为 `(n_clusters, n_components)` 的数组，或一个函数：它接收特征矩阵、类别数量和随机数生成器，并返回初始中心；
+  - `max_iter`、`tol`：运行达到 `max_iter` 次迭代（默认 `300`），或中心的变化小于相对容差 `tol`（默认 `1e-4`）时停止；
+  - `algorithm`：`"lloyd"`（默认）或 `"elkan"`。类别分得很开时 `"elkan"` 可能更快，但占用更多内存；
+  - `random_state`：UMAP 和 KMeans 的随机种子，默认 `None`。固定后，只要[并发预算](./concurrency.md)不变，重复运行就得到相同结果；
   - `save_images`：是否保存 UMAP 和 KMeans 图像（`umap_image.png` 和 `kmeans_image.png`），默认 `True`。
   - `save_matrix`：是否保存可再次加载的聚类结果。`"npz"` 写出 `umap_kmeans_result.npz`，`"zarr"` 写出 `umap_kmeans_result.zarr`，两者都会同时写出 `kmeans_label_colors.json`；为 `None`（默认）时不保存。
   - `dpi`：保存图片的分辨率，默认 `600`。
@@ -89,8 +108,9 @@ pipeline = SegmentationPipeline(
 
 ```python
 result = pipeline.run_umap_kmeans(
-    sample_ratio=0.1,
+    sample_ratio=1.0,
     n_clusters=10,
+    n_init="auto",
     random_state=0,
     save_images=True,
     save_matrix="zarr",
@@ -100,6 +120,8 @@ result = pipeline.run_umap_kmeans(
 
 该步骤会先获取每个像素的低维特征，再使用 KMeans 将像素划分为不同类别，并把聚类结果重新映射到组织空间。
 
+KMeans 使用全部 UMAP 特征进行划分。如果默认的三个特征没有把重要区域分开，可以尝试更大的值，例如 `n_components=10`；UMAP 图仍然显示前三个特征。
+
 
 
 如果希望查看类别编号和图中颜色之间的对应关系，可以继续运行：
@@ -108,7 +130,7 @@ result = pipeline.run_umap_kmeans(
 result.print_label_colors()
 ```
 
-用 `save_matrix` 保存的结果之后可以直接加载，不需要重新运行 UMAP 和 KMeans；以 `"npz"` 保存的结果使用 `UmapKmeansResult.from_npz()` 加载：
+用 `save_matrix` 保存的结果之后可以直接加载，不需要重新运行 UMAP 和 KMeans；以 `"npz"` 保存的结果使用 `UmapKmeansResult.from_npz()` 加载。早期版本保存的结果同样可以加载：
 
 ```python
 from massflow.segmentation import SegmentationPipeline, UmapKmeansResult
@@ -319,10 +341,11 @@ pipeline.apply_region_mask(
 - 功能：将已经确认的区域掩码应用到原始数据，并生成新的 MSI 数据。
 - 参数：
   - `output_path`：新数据的保存路径。
-  - `batch_size`：每批处理的谱图数（imzML）或离子图数（Binary/H5/Zarr），默认 `256`，必须为正数。
-  - `temp_dir`：仅 imzML 写出时使用的临时目录，可不填写。
-- 输出：返回与输入类型相同的新数据管理器。
-- 支持的数据：imzML 和离子图 Binary/H5/Zarr。谱图 Zarr（`MSDataManagerZarr`）不支持应用区域掩码。
+  - `batch_size`：每批处理的谱图数（imzML 和谱图 Zarr）或离子图数（Binary/H5/Zarr），默认 `256`，必须为正数。
+  - `temp_dir`：临时文件目录，仅在把离子图数据写成 imzML 时需要，可不填写。
+- 输出：返回新数据的数据管理器。`output_path` 以 `.imzML` 结尾时，无论输入是什么格式，都写出 imzML；否则与输入格式相同。
+- 支持的数据：imzML、谱图 Zarr 和离子图 Binary/H5/Zarr。
+- 不能覆盖源数据：`output_path` 指向源数据时抛出 `ValueError`。
 
 示例：
 
@@ -338,6 +361,18 @@ masked = pipeline.apply_region_mask(
 ```
 
 这一步会根据已经确认的区域掩码生成新的 MSI 数据。
+
+掩码也可以应用到同一份数据的离子图文件。UMAP 和 KMeans 需要谱图，因此先在谱图数据上运行，再把结果传给另一个 pipeline：
+
+```python
+from massflow.data_manager import IonImageDataManagerZarr
+from massflow.segmentation import SegmentationPipeline
+
+ion_dm = IonImageDataManagerZarr(filepath="data/example_ion_image.zarr", mode="r")
+ion_pipeline = SegmentationPipeline(ion_dm, result=result)
+ion_pipeline.remove_clusters([0])
+masked_images = ion_pipeline.apply_region_mask("data/tissue_only.zarr")
+```
 
 
 
@@ -392,7 +427,7 @@ n_clusters=10
 - 在执行 `remove_clusters()`、`remove_background()` 或 `keep_clusters()` 之前，必须先运行 `run_umap_kmeans()` 或加载已有的 `UmapKmeansResult`，否则抛出 `RuntimeError`。
 - 在执行 `apply_region_mask()` 之前，必须先生成区域掩码，否则抛出 `RuntimeError`。
 - `apply_region_mask()` 的掩码形状必须与数据的空间尺寸一致；如果掩码没有保留任何像素，会抛出 `ValueError`。
-- UMAP/KMeans 支持 imzML、谱图 Zarr（`MSDataManagerZarr`）和离子图 Binary/H5/Zarr 数据管理器；`apply_region_mask()` 支持其中除 `MSDataManagerZarr` 以外的类型。
+- UMAP/KMeans 支持 imzML 和谱图 Zarr（`MSDataManagerZarr`）；传入离子图数据时抛出 `TypeError`。`apply_region_mask()` 支持以上全部格式。
 
 ## 参考
 

@@ -2,18 +2,26 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
 import numpy as np
 import zarr
+from numpy.typing import ArrayLike
 
-from massflow.segmentation.region_mask import DataManager
+from massflow.segmentation.region_mask import DataManager, SpectraDataManager
 from massflow.tools.logger import get_logger
 
 logger = get_logger("massflow.segmentation.segmentation_pipeline")
+
+KMeansInit = (
+    Literal["k-means++", "random"]
+    | np.ndarray
+    | Sequence[Sequence[float]]
+    | Callable[[np.ndarray, int, np.random.RandomState], ArrayLike]
+)
 
 TAB20_COLOR_NAMES = (
     "blue",
@@ -53,6 +61,14 @@ def _read_zarr_array(result_group: zarr.Group, name: str) -> np.ndarray:
     return np.asarray(array)
 
 
+def _with_alpha(image: np.ndarray, label_image: np.ndarray) -> np.ndarray:
+    """Return an RGBA image. Older MassFlow versions saved RGB without transparency."""
+    if image.shape != (*label_image.shape, 3):
+        return image
+    alpha = np.where(label_image >= 0, 255, 0).astype(image.dtype)
+    return np.dstack((image, alpha))
+
+
 @dataclass(frozen=True, slots=True)
 class UmapKmeansResult:
     """Spatial UMAP/KMeans outputs and their human-readable label colors."""
@@ -65,11 +81,11 @@ class UmapKmeansResult:
     def __post_init__(self) -> None:
         if self.kmeans_label_image.ndim != 2:
             raise ValueError("kmeans_label_image must be a two-dimensional array.")
-        expected_image_shape = (*self.kmeans_label_image.shape, 3)
+        expected_image_shape = (*self.kmeans_label_image.shape, 4)
         if self.umap_image.shape != expected_image_shape:
-            raise ValueError("umap_image must have shape (height, width, 3).")
+            raise ValueError("umap_image must have shape (height, width, 4).")
         if self.kmeans_image.shape != expected_image_shape:
-            raise ValueError("kmeans_image must have shape (height, width, 3).")
+            raise ValueError("kmeans_image must have shape (height, width, 4).")
 
     @classmethod
     def from_zarr(cls, zarr_path: str | Path) -> UmapKmeansResult:
@@ -96,8 +112,8 @@ class UmapKmeansResult:
                 for label in labels
             }
         return cls(
-            umap_image=_read_zarr_array(result_group, "umap_image"),
-            kmeans_image=_read_zarr_array(result_group, "kmeans_image"),
+            umap_image=_with_alpha(_read_zarr_array(result_group, "umap_image"), label_image),
+            kmeans_image=_with_alpha(_read_zarr_array(result_group, "kmeans_image"), label_image),
             kmeans_label_image=label_image,
             label_colors=label_colors,
         )
@@ -113,10 +129,11 @@ class UmapKmeansResult:
                     result_file["label_color_names"],
                 )
             }
+            label_image = result_file["kmeans_label_image"]
             return cls(
-                umap_image=result_file["umap_image"],
-                kmeans_image=result_file["kmeans_image"],
-                kmeans_label_image=result_file["kmeans_label_image"],
+                umap_image=_with_alpha(result_file["umap_image"], label_image),
+                kmeans_image=_with_alpha(result_file["kmeans_image"], label_image),
+                kmeans_label_image=label_image,
                 label_colors=label_colors,
             )
 
@@ -163,20 +180,46 @@ class SegmentationPipeline:
     def run_umap_kmeans(
         self,
         *,
-        sample_ratio: float = 0.1,
+        sample_ratio: float = 1.0,
         transform_batch_size: int | None = 1024,
         dpi: int = 600,
         save_images: bool = True,
         save_matrix: Literal["npz", "zarr"] | None = None,
         n_components: int = 3,
         umap_metric: str = "cosine",
+        n_neighbors: int = 15,
+        min_dist: float = 0.1,
+        spread: float = 1.0,
+        n_epochs: int | None = None,
+        learning_rate: float = 1.0,
+        umap_init: str | np.ndarray = "recursive",
+        umap_compatibility_layout: bool = False,
+        umap_anchor_sample_size: int = 4096,
+        umap_verbose: bool = False,
+        repulsion_strength: float = 1.0,
+        negative_sample_rate: int = 5,
         n_clusters: int = 10,
+        kmeans_init: KMeansInit = "k-means++",
+        n_init: int | Literal["auto"] = "auto",
+        max_iter: int = 300,
+        tol: float = 1e-4,
+        algorithm: Literal["lloyd", "elkan"] = "lloyd",
         random_state: int | None = None,
         show: bool = False,
     ) -> UmapKmeansResult:
-        """Run UMAP/KMeans, retain its result, and clear any previous mask."""
+        """Run UMAP/KMeans, retain its result, and clear any previous mask.
+
+        ``umap_init`` initializes the embedding and ``kmeans_init`` initializes
+        cluster centers. ``n_init`` controls the number of KMeans runs, and
+        ``random_state`` seeds both stages.
+        """
         from massflow.segmentation.umap_kmeans import plot_umap_kmeans_image
 
+        if not isinstance(self.data_manager, SpectraDataManager):
+            raise TypeError(
+                "run_umap_kmeans requires MSDataManagerImzML or MSDataManagerZarr. "
+                "Use output_format='spectra_zarr' for preprocessing."
+            )
         self.result = plot_umap_kmeans_image(
             self.data_manager,
             output_dir=self.output_dir / "umap_kmeans",
@@ -187,7 +230,23 @@ class SegmentationPipeline:
             save_matrix=save_matrix,
             n_components=n_components,
             umap_metric=umap_metric,
+            n_neighbors=n_neighbors,
+            min_dist=min_dist,
+            spread=spread,
+            n_epochs=n_epochs,
+            learning_rate=learning_rate,
+            umap_init=umap_init,
+            umap_compatibility_layout=umap_compatibility_layout,
+            umap_anchor_sample_size=umap_anchor_sample_size,
+            umap_verbose=umap_verbose,
+            repulsion_strength=repulsion_strength,
+            negative_sample_rate=negative_sample_rate,
             n_clusters=n_clusters,
+            kmeans_init=kmeans_init,
+            n_init=n_init,
+            max_iter=max_iter,
+            tol=tol,
+            algorithm=algorithm,
             random_state=random_state,
             show=show,
         )

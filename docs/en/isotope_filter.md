@@ -14,7 +14,7 @@ Because naturally occurring isotopes are present, the same compound often produc
 
 - The input must already have been processed and centroided: each spectrum has its own peak *m/z* array.
 - The program checks each pixel's spectrum separately and does not mix peaks from different pixels when making assignments.
-- Data points identified as later isotope peaks are actually removed.
+- In a preprocessing pipeline, the later isotope peaks are removed from the data. The helper function only reports them unless `remove=True` is set.
 - The recommended order is `peak_pick → filter_peaks_by_isotopes → peak_align`.
 
 ## Function Description
@@ -24,7 +24,7 @@ Because naturally occurring isotopes are present, the same compound often produc
 ```python
 massflow.preprocess.api.PreprocessorAPI.filter_peaks_by_isotopes(
     *,
-    mz_tolerance: float = 10.0,
+    mz_tolerance: float = 1.0,
     units: Literal["da", "ppm"] = "ppm",
     min_charge: int = 1,
     max_charge: int = 3,
@@ -35,11 +35,11 @@ massflow.preprocess.api.PreprocessorAPI.filter_peaks_by_isotopes(
 ) -> Self
 ```
 
-- Function: identifies isotope clusters in each centroided spectrum and removes every peak in a cluster except the starting peak with the lowest *m/z* value.
+- Function: identifies isotope clusters in each centroided spectrum, removes all peaks of a cluster except the starting peak with the lowest *m/z* value, and writes the filtered data. To get a report of the removed peaks, see [CSV Report](#csv-report).
 - Parameters:
-  - `mz_tolerance`: isotope-peak matching tolerance, default `10.0`. The input value must be finite and positive.
+  - `mz_tolerance`: isotope-peak matching tolerance, default `1.0`. The input value must be finite and positive. Choose it according to the mass accuracy of the instrument; data with larger mass errors, such as TOF data, need a larger value. Earlier versions used `10.0` by default, which removes more peaks.
   - `units`: tolerance unit, `"ppm"` or `"da"`, default `"ppm"`. The `ppm` tolerance cannot exceed `100 ppm`, and the `da` tolerance cannot exceed `0.1 Da`.
-  - The default `mz_tolerance=10.0` is intended to work with the default `units="ppm"`. If you change the units to `"da"`, you must also adjust `mz_tolerance` to a value appropriate for Da units.
+  - The default `mz_tolerance=1.0` is intended to work with the default `units="ppm"`. If you change the units to `"da"`, you must also adjust `mz_tolerance` to a value appropriate for Da units.
   - `min_charge`, `max_charge`: charge range to search. Charges are tested from `max_charge` down to `min_charge`. The range must satisfy `1 <= min_charge <= max_charge`.
   - `min_isotope_count`: minimum number of peaks required for a candidate cluster to be accepted, including the starting peak.
   - `max_isotope_count`: maximum number of peaks checked for a candidate cluster, including the starting peak.
@@ -64,7 +64,7 @@ filtered = (
     )
     .peak_pick(method="mad", snr=2.0)
     .filter_peaks_by_isotopes(
-        mz_tolerance=10.0,
+        mz_tolerance=1.0,
         units="ppm",
         min_charge=1,
         max_charge=3,
@@ -100,7 +100,58 @@ This example performs the following steps:
   E --> F["Retain the monoisotopic peak and unassigned peaks"]
 ```
 
+## CSV Report
 
+The helper function `filter_peaks_by_isotopes` writes a report of the peaks that would be removed. By default, it leaves the data unchanged:
+
+```python
+from massflow.data_manager import MSDataManagerImzML
+from massflow.preprocess.helper.isotope_filter_helper import filter_peaks_by_isotopes
+
+# Data after peak picking and before peak alignment
+dm = MSDataManagerImzML(filepath="data/centroided.imzML")
+dm.load_head_data()
+
+filter_peaks_by_isotopes(
+    data_manager=dm,
+    mz_tolerance=1.0,
+    max_charge=3,
+    batch_size=512,
+    report_path="reports/isotopes.csv",
+)
+dm.close()
+```
+
+The spectra are read and reported in batches of `batch_size`. If `report_path` has no suffix, `.csv` is added; with `None` (default), no report is written.
+
+With `remove=True`, the function also removes the peaks and returns a new data manager. Close it when you no longer need it:
+
+```python
+with MSDataManagerImzML(filepath="data/centroided.imzML") as dm:
+    dm.load_head_data()
+    filtered_dm = filter_peaks_by_isotopes(
+        data_manager=dm,
+        mz_tolerance=1.0,
+        max_charge=3,
+        remove=True,
+        output_path="data/isotope_filtered.imzML",
+        report_path="reports/isotopes.csv",
+    )
+    filtered_dm.close()
+```
+
+Without `output_path`, the result is written to temporary files in `temp_dir`, which are deleted when the returned data manager is closed. The input data manager stays usable.
+
+The function also accepts the arrays of one batch: `filter_peaks_by_isotopes(mz_data, intensity, lengths, ...)` returns the three arrays, filtered if `remove=True` is set.
+
+Each row of the report represents one isotope peak proposed for removal and contains four columns:
+
+| spectrum_index | representative_mz | isotope_mz | charge |
+|---|---|---|---|
+| 0 | 500.000000 | 501.003355 | 1 |
+| 0 | 500.000000 | 502.006710 | 1 |
+
+`spectrum_index` is the position of the spectrum in the input, starting at 0. `representative_mz` is the starting peak of the cluster, which is retained when filtering. `charge` is the inferred charge state. Without any matches, the report contains only the header.
 
 ## Algorithm Description
 
@@ -126,7 +177,7 @@ Each spectrum is processed as follows:
 2. Test charge states in the order `max_charge → min_charge`.
 3. For each expected *m/z* value, select the peak with the smallest error inside the tolerance window.
 4. Stop extending the cluster if a peak is missing, has already been assigned, or does not satisfy the intensity model.
-5. If the cluster size reaches `min_isotope_count`, retain the starting peak and remove the remaining isotope peaks.
+5. If the cluster size reaches `min_isotope_count`, retain the starting peak and mark the remaining isotope peaks for removal.
 6. Peaks that do not form a valid isotope cluster remain unchanged.
 
 ### Decreasing-Intensity Model

@@ -145,7 +145,7 @@ class FlatPreprocess:
         mz_data: np.ndarray,
         intensity: np.ndarray,
         lengths: np.ndarray,
-        mz_tolerance: float = 10.0,
+        mz_tolerance: float = 1.0,
         units: Literal["da", "ppm"] = "ppm",
         min_charge: int = 1,
         max_charge: int = 3,
@@ -167,6 +167,7 @@ class FlatPreprocess:
             max_isotope_count=max_isotope_count,
             use_decreasing_model=use_decreasing_model,
             start_intensity_check=start_intensity_check,
+            remove=True,
         )
         return FlatBatchResult(
             mz_data=filtered_mz,

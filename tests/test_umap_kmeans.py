@@ -12,6 +12,7 @@ from PIL import Image
 
 from massflow.data_manager import MSDataManagerImzML
 from massflow.preprocess.preprocessor import Preprocessor
+from massflow.segmentation.segmentation_pipeline import UmapKmeansResult
 from massflow.segmentation.umap_kmeans import plot_umap_kmeans_image
 from massflow.tools.logger import get_logger
 
@@ -90,6 +91,37 @@ def _image_pixels_equal(path1: str, path2: str) -> bool:
     return np.array_equal(arr1, arr2)
 
 
+@pytest.mark.parametrize("file_format", ["zarr", "npz"])
+def test_results_without_alpha_channel_can_be_loaded(tmp_path: Path, file_format: str) -> None:
+    "Older MassFlow versions saved RGB images."
+    labels = np.array([[0, 1, -1], [-1, 1, 0]], dtype=np.int32)
+    umap_image = np.arange(18, dtype=np.uint8).reshape(2, 3, 3)
+    kmeans_image = umap_image + 100
+    arrays = {
+        "umap_image": umap_image,
+        "kmeans_image": kmeans_image,
+        "kmeans_label_image": labels,
+    }
+    path = tmp_path / f"result.{file_format}"
+    if file_format == "zarr":
+        group = zarr.open_group(str(path), mode="w")
+        for name, array in arrays.items():
+            group.create_array(name, data=array)
+        result = UmapKmeansResult.from_zarr(path)
+    else:
+        np.savez(
+            path, **arrays, label_color_labels=[0, 1], label_color_names=["blue", "light_blue"],
+        )
+        result = UmapKmeansResult.from_npz(path)
+
+    assert result.label_colors == {0: "blue", 1: "light_blue"}
+    np.testing.assert_array_equal(result.kmeans_label_image, labels)
+    for image, saved in ((result.umap_image, umap_image), (result.kmeans_image, kmeans_image)):
+        assert image.dtype == np.uint8
+        np.testing.assert_array_equal(image[..., :3], saved)
+        np.testing.assert_array_equal(image[..., 3], [[255, 255, 0], [0, 255, 255]])
+
+
 class TestRunUMAPKMeans:
     "test plot_umap_kmeans_image function."
 
@@ -124,7 +156,7 @@ class TestRunUMAPKMeans:
     def test_feature_analysis_validation(self, data_manager, sample_ratio, transform_batch_size):
         "Validate feature analysis results."
         imzml_dm = data_manager
-        zarr_dm = Preprocessor(imzml_dm, output_format="ion_image_zarr", temp_dir="./temp_zarr_dm").start()
+        zarr_dm = Preprocessor(imzml_dm, output_format="spectra_zarr", temp_dir="./temp_zarr_dm").start()
 
         try:
             _run_feature_analysis(imzml_dm, sample_ratio, transform_batch_size, "./validation_imzml", 0)
