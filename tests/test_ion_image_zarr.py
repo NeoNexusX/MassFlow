@@ -1,5 +1,7 @@
 """Zarr 离子图像转写 + PyTorch 读取性能测试。"""
 
+# pylint: disable=too-many-arguments,too-many-positional-arguments,too-few-public-methods
+
 # pylint: disable=redefined-outer-name,broad-exception-caught,unused-argument,too-many-lines
 
 import os
@@ -84,7 +86,6 @@ def _cache_example_flat_batches(*, batch_size: int = 256):
         for mz_axis, intensity_flat, lengths, coordinates in dm.flat_generator(
             batch_size=batch_size,
             include_mz=True,
-            max_threads=2,
         ):
             batches.append(
                 (
@@ -193,6 +194,7 @@ def _write_tiny_zarr(
     chunk_size: int = 1,
     compute_mean_spectrum: bool = False,
     compute_rms: bool = False,
+    include_spectra: bool = True,
     metadata=None,
 ) -> IonImageDataManagerZarr:
     """Write a tiny two-ion Zarr store for correctness tests."""
@@ -212,6 +214,7 @@ def _write_tiny_zarr(
         chunk_size=chunk_size,
         compute_mean_spectrum=compute_mean_spectrum,
         compute_rms=compute_rms,
+        include_spectra=include_spectra,
         metadata=metadata,
         shared_mz_axis=(
             np.array([100.0, 200.0], dtype=np.float64) if metadata is not None else None
@@ -355,7 +358,7 @@ class TestZarrCorrectness:
         assert root["metadata"].attrs["pixel_size_x"] == 50.0
         rms = cast(zarr.Array, root["stats/rms"])
         np.testing.assert_allclose(
-            rms[:],
+            np.asarray(rms[:], dtype=np.float64),
             np.array([np.sqrt(50.5), np.sqrt(202.0)], dtype=np.float64),
         )
         assert rms.attrs["source"] == "/spectra"
@@ -398,10 +401,24 @@ class TestZarrCorrectness:
         with IonImageDataManagerZarr(str(path), mode="r") as reopened:
             np.testing.assert_allclose(reopened.mean_spectrum, np.array([1.5, 15.0])) # type: ignore
 
-    def test_mean_spectrum_is_absent_by_default(self, tmp_path):
-        dm = _write_tiny_zarr(tmp_path / "no_mean.zarr", tmp_path, [(1, 1), (2, 1)])
+    def test_mean_spectrum_absent_when_spectra_excluded(self, tmp_path):
+        # include_spectra=True(默认)会连带计算 mean_spectrum;
+        # 显式排除 spectra 时才应缺席。
+        dm = _write_tiny_zarr(
+            tmp_path / "no_mean.zarr",
+            tmp_path,
+            [(1, 1), (2, 1)],
+            include_spectra=False,
+        )
         try:
             assert dm.mean_spectrum is None
+        finally:
+            dm.close()
+
+    def test_empty_ion_block_keeps_pixel_width(self, tmp_path):
+        dm = _write_tiny_zarr(tmp_path / "empty_block.zarr", tmp_path, [(1, 1), (2, 1)])
+        try:
+            assert dm.get_ion_block(0, 0).shape == (0, dm.n_pixels)
         finally:
             dm.close()
 
@@ -414,6 +431,7 @@ class TestZarrCorrectness:
             compute_rms=True,
         )
         try:
+            assert dm.rms is not None
             np.testing.assert_allclose(
                 dm.rms,
                 np.array([np.sqrt(50.5), np.sqrt(202.0)], dtype=np.float64),
@@ -422,6 +440,7 @@ class TestZarrCorrectness:
             dm.close()
 
         with IonImageDataManagerZarr(str(path), mode="r") as reopened:
+            assert reopened.rms is not None
             np.testing.assert_allclose(
                 reopened.rms,
                 np.array([np.sqrt(50.5), np.sqrt(202.0)], dtype=np.float64),

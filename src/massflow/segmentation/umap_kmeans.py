@@ -16,6 +16,7 @@ import zarr
 from sklearn.cluster import KMeans
 from sklearn.preprocessing import MinMaxScaler
 
+from massflow.concurrency import phase
 from massflow.data_manager import (
     IonImageDataManagerBinary,
     IonImageDataManagerH5,
@@ -77,6 +78,7 @@ def _create_umap_reducer(
     )
 
 
+@phase("umap")
 def compute_streaming_umap_embeddings(
     data_manager: Any,
     *,
@@ -253,11 +255,12 @@ def kmeans_clustering(
     """Perform KMeans clustering on embeddings."""
     logger.info(f"Performing KMeans clustering with {n_clusters} clusters.")
 
-    clusters = KMeans(
-        n_clusters=n_clusters,
-        random_state=random_state,
-        n_init="auto",
-    ).fit_predict(embeddings)
+    with phase("kmeans"):
+        clusters = KMeans(
+            n_clusters=n_clusters,
+            random_state=random_state,
+            n_init="auto",
+        ).fit_predict(embeddings)
 
     return clusters
 

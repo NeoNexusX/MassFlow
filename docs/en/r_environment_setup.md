@@ -102,7 +102,7 @@ export MASSFLOW_R_MAX_MEM_SIZE=64Gb
 
 ## 5. Common Problems
 
-Problems that occur while the R environment is being initialized end with a `RuntimeError`. The actual reason is shown above it in the traceback.
+If `rpy2` is missing, an `ImportError` is raised. Other problems that occur while the R environment is being initialized end with a `RuntimeError`; the actual reason is shown above it in the traceback. After you have fixed the problem, you can initialize R again in the same Python process.
 
 ### `R_HOME not found` Error
 
@@ -114,4 +114,4 @@ If the message mentions `rpy2`, install the Python package as described above. I
 
 ### Errors Related to `UnicodeDecodeError`
 
-MassFlow sets the environment variables `LANGUAGE=en` and `LC_ALL=C` for the current Python process so that R reports its messages in English. This avoids character-encoding problems. In most cases, no manual user intervention is required.
+While R is being initialized, MassFlow sets the environment variables `LANGUAGE=en` and `LC_ALL=C` so that R reports its messages in English. This avoids character-encoding problems. The previous values are restored afterward. In most cases, no manual user intervention is required.

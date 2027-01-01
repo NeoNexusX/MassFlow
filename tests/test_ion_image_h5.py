@@ -28,6 +28,21 @@ _PURGE_PASSWORD_ENV = "MASSFLOW_PURGE_PASSWORD"
 ROUND = 1
 
 
+def test_empty_ion_block_keeps_pixel_width(tmp_path):
+    """空 ion 区间应返回 (0, n_pixels)，与 numpy 切片语义一致。"""
+    with IonImageDataManagerH5(
+        tmp_path / "tiny.h5", mode="w", width=2, height=2, temp_dir=tmp_path
+    ) as dm:
+        dm.write_flat_batch(
+            intensity_flat=np.array([1, 2, 3, 4, 5, 6, 7, 8], dtype=np.float32),
+            lengths=np.array([2, 2, 2, 2]),
+            coordinates=np.array([[1, 1], [2, 1], [1, 2], [2, 2]]),
+            mz_axis=np.array([100.0, 200.0]),
+        )
+        dm.finalize()
+        assert dm.get_ion_block(1, 1).shape == (0, dm.n_pixels)
+
+
 def _purge_cache() -> None:
     """设置了 MASSFLOW_PURGE_PASSWORD 时，清除系统磁盘缓存并等待系统稳定。"""
     sudo_password = os.environ.get(_PURGE_PASSWORD_ENV)
@@ -60,7 +75,7 @@ def _cache_example_flat_batches(*, batch_size: int = 256):
 
         batches = []
         for mz_axis, intensity_flat, lengths, coordinates in dm.flat_generator(
-            batch_size=batch_size, include_mz=True, max_threads=2,
+            batch_size=batch_size, include_mz=True,
         ):
             batches.append((
                 np.asarray(mz_axis).copy(),

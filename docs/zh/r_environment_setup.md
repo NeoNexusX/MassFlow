@@ -102,7 +102,7 @@ export MASSFLOW_R_MAX_MEM_SIZE=64Gb
 
 ## 5. 常见问题
 
-R 环境初始化过程中出现的问题会以 `RuntimeError` 结束，具体原因显示在它上方的报错信息中。
+缺少 `rpy2` 时抛出 `ImportError`。初始化 R 环境时的其他问题会以 `RuntimeError` 结束，具体原因显示在它上方的报错信息中。解决问题后，可以在同一个 Python 进程中重新初始化。
 
 ### `R_HOME not found` 错误
 
@@ -114,4 +114,4 @@ R 环境初始化过程中出现的问题会以 `RuntimeError` 结束，具体�
 
 ### 与 `UnicodeDecodeError` 相关的错误
 
-MassFlow 会为当前 Python 进程设置环境变量 `LANGUAGE=en` 和 `LC_ALL=C`，使 R 以英文输出信息，从而避免字符编码问题。通常情况下，无需用户手动干预。
+初始化 R 时，MassFlow 会设置环境变量 `LANGUAGE=en` 和 `LC_ALL=C`，使 R 以英文输出信息，从而避免字符编码问题；初始化结束后恢复原来的值。通常情况下，无需用户手动干预。

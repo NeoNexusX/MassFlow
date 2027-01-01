@@ -7,14 +7,16 @@ import struct
 import threading
 import uuid
 from copy import deepcopy
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, wait
 from dataclasses import astuple, dataclass, fields
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+from massflow.concurrency.runtime import io_executor
 from massflow.data_manager.ion_image_data_manager import IonImageDataManager
+from massflow.tools.funs import zero_based_xy
 from massflow.tools.infer_spectrum_type import SpectrumType, set_spectrum_type_metadata
 from massflow.tools.ion_major_temp_store import BatchInfo, IonMajorTempStore
 from massflow.tools.logger import get_logger
@@ -543,7 +545,7 @@ class IonImageDataManagerBinary(IonImageDataManager):
             _pwrite(output_fd, memoryview(np.ascontiguousarray(band)), output_offset)
 
         pending: set[Future[None]] = set()
-        with ThreadPoolExecutor(max_workers=self.merge_workers) as executor:
+        with io_executor(max_workers=self.merge_workers) as executor:
             for ion_start in range(0, n_ions, block_size):
                 pending.add(executor.submit(merge_block, ion_start))
                 if len(pending) >= self.merge_workers:
@@ -601,15 +603,7 @@ class IonImageDataManagerBinary(IonImageDataManager):
             raise IndexError(f"ion_idx out of range: {ion_idx}")
 
         image = np.zeros((self.height, self.width), dtype=self.intensity_dtype)
-        coords = np.asarray(self.coordinates)
-        xs = coords[:, 0].astype(np.int64, copy=False)
-        ys = coords[:, 1].astype(np.int64, copy=False)
-
-        zero_based = (xs.size > 0 and int(xs.min()) == 0) or (ys.size > 0 and int(ys.min()) == 0)
-        if not zero_based:
-            xs = xs - 1
-            ys = ys - 1
-
+        xs, ys = zero_based_xy(self.coordinates)
         valid = (xs >= 0) & (xs < self.width) & (ys >= 0) & (ys < self.height)
         image[ys[valid], xs[valid]] = np.asarray(self.intensity_matrix[ion_idx])[valid]
         return image

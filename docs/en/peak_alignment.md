@@ -150,7 +150,6 @@ massflow.preprocess.helper.peak_align_helper.reference_computer(
     tolerance: Optional[float] = None,
     units: str = "ppm",
     batch_size: int = 256,
-    max_threads: int = 2,
     min_count: Optional[int] = None,
     min_frequency: Optional[float] = None,
 ) -> tuple[NDArray, float]
@@ -205,7 +204,7 @@ After filtering, only the retained reference peaks participate in subsequent ali
 
 ## Error Handling
 
-- `units` values `"ppm"` and `"relative"` are treated as relative units; every other value is treated as absolute (Da). The value is case-sensitive.
+- `units` must be `"da"` or `"ppm"`, in upper or lower case; otherwise, `peak_align` raises a `ValueError`.
 - `min_count` must be a positive integer; otherwise, a `ValueError` is raised.
 - `min_frequency` must be within `[0, 1]`; otherwise, a `ValueError` is raised.
 - An empty or unsorted `reference` and a `tolerance` that is not positive raise a `ValueError`. These two are checked while the data are being processed, so the run ends with `RuntimeError: Async preprocessing pipeline failed.`, and the `ValueError` is shown in the traceback as its cause.

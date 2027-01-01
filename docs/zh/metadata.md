@@ -114,7 +114,7 @@ with MSDataManagerImzML(filepath="data/example.imzML") as source_dm:
         target_dm.finalize()
 ```
 
-`MSDataManagerZarr.copy_meta()` 可以从任意谱图管理器复制；`MSDataManagerImzML.copy_meta()` 只能从另一个 imzML 管理器复制，来源不同时只记录警告，不复制任何内容。
+`copy_meta()` 可以从任意谱图管理器复制。两种格式不同时，只复制双方都有的字段。
 
 使用 `Preprocessor` 时，输出的元数据由程序自动处理。
 

@@ -10,6 +10,7 @@ License: See LICENSE file in project root
 """
 from __future__ import annotations
 
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Generator
 
@@ -19,7 +20,7 @@ from pyimzml.ImzMLParser import ImzMLParser
 from massflow.data_manager.ms_data_manager import MSDataManager
 from massflow.module.ms_meta_data_imzml import MetaDataImzMl
 from massflow.module.spectrum_imzml import SpectrumImzML
-from massflow.tools.funs import is_valid_file
+from massflow.tools.funs import is_valid_file, is_zero_based
 import massflow.tools.read_flat as flat_tools
 import massflow.tools.read_matrix as matrix_tools
 from massflow.tools.logger import get_logger
@@ -35,6 +36,9 @@ class MSDataManagerImzML(MSDataManager):
     Handles reading .imzML files, building MS objects with lazily-loaded
     spectra, optional spatial sub-region selection via `target_locs`, and
     metadata extraction into `ImzMlMetaData`.
+
+    The parser and `target_locs` use file coordinates. Loaded spectra and
+    batches use one-based X/Y coordinates and preserve the original Z.
     """
 
     def __init__(
@@ -42,7 +46,6 @@ class MSDataManagerImzML(MSDataManager):
         ms=None,
         target_locs=None,
         filepath=None,
-        max_threads: int = 8,
         temp_dir = None,
         mz_dtype = np.float64,
         intensity_dtype =  np.float32,
@@ -57,13 +60,11 @@ class MSDataManagerImzML(MSDataManager):
                 Expected shape: ([x1, y1], [x2, y2]) (inclusive bounds). When None, load all.
             filepath (str, optional): Path to the .imzML file (XML header; paired .ibd is
                 resolved automatically).
-            max_threads (int): Maximum worker threads for batch loading utilities.
         """
         super().__init__(ms=ms,
                          target_mz_range=None,
                          target_locs=target_locs,
                          filepath=filepath,
-                         max_threads=max_threads,
                          mz_dtype=mz_dtype,
                          intensity_dtype=intensity_dtype,
                          temp_dir=temp_dir)
@@ -186,6 +187,21 @@ class MSDataManagerImzML(MSDataManager):
             logger.error(f"ImzML file {self.imzml_filepath} or {self.ibd_filepath} does not exist or is empty.")
             raise FileNotFoundError(f"ImzML file {self.imzml_filepath} or {self.ibd_filepath} does not exist or is empty.")
 
+    @cached_property
+    def _source_geometry(self) -> tuple[bool, int, int]:
+        """Return whether the file counts X/Y from 0, and the image size its pixels need."""
+        if not self.parser.coordinates:
+            return False, 0, 0
+        xy = np.asarray(self.parser.coordinates)[:, :2]
+        zero_based = is_zero_based(xy)
+        width, height = xy.max(axis=0) + int(zero_based)
+        return zero_based, int(width), int(height)
+
+    @property
+    def source_zero_based(self) -> bool:
+        """Whether the file uses zero-based X/Y coordinates."""
+        return self._source_geometry[0]
+
     def load_head_data(self):
         """
         Stream spectra from .imzML and add lazy SpectrumImzML placeholders into `ms`.
@@ -193,6 +209,8 @@ class MSDataManagerImzML(MSDataManager):
         Behavior:
                 - Iterates over `parser.coordinates` and creates a `SpectrumImzML` placeholder per pixel.
                 - If `target_locs` is provided, only pixels within the inclusive window are added.
+                - Reports matched pixels and non-empty/empty spectra using header array lengths.
+                - If no pixels match, a warning is logged and the finalize hooks are skipped.
                 - For continuous data, `ms.shared_mz_list` is populated once (on first seen spectrum)
                     and each placeholder gets `spectrum.mz_list = ms.shared_mz_list`.
         """
@@ -204,9 +222,19 @@ class MSDataManagerImzML(MSDataManager):
         self.preload_hook()
 
         # spectrum data load and create part  [find by coordinate]
+        total_pixels = len(self.parser.coordinates)
+        zero_based = self.source_zero_based
+        matched_pixels = 0
+        empty_spectra = 0
         for i, c in enumerate(self.parser.coordinates):
             x, y, z = c
             if self.target_locs[0][0] <= x <= self.target_locs[1][0] and self.target_locs[0][1] <= y <= self.target_locs[1][1]:
+                matched_pixels += 1
+                if self.parser.mzLengths[i] == 0 or self.parser.intensityLengths[i] == 0:
+                    empty_spectra += 1
+                if zero_based:
+                    x += 1
+                    y += 1
 
                 # Build (x,y,z)->index mapping and add SpectrumImzML placeholders
                 spectrum = SpectrumImzML(reader=self.reader,
@@ -217,6 +245,21 @@ class MSDataManagerImzML(MSDataManager):
 
                 self.ms.add_spectrum(spectrum)
                 self.current_spectrum_num += 1
+
+        if matched_pixels == 0:
+            logger.warning(
+                f"target_locs {self.target_locs} matched 0 of {total_pixels} pixels in file; no spectra loaded, skipping finalize hooks."
+            )
+            return
+        logger.info(
+            f"target_locs {self.target_locs} matched {matched_pixels} of {total_pixels} pixels in file; "
+            f"{matched_pixels - empty_spectra} non-empty spectra and {empty_spectra} empty spectra."
+        )
+        if empty_spectra == matched_pixels:
+            logger.warning(
+                f"target_locs {self.target_locs} contains coordinates but all matched spectra are empty; "
+                "no spectral data available."
+            )
 
         # loaded part : finalize meta data load part
         self.loaded_hook()
@@ -234,7 +277,21 @@ class MSDataManagerImzML(MSDataManager):
             logger.error("ms.meta is not MetaDataImzMl; cannot populate from ImzML parser.")
             raise TypeError("ms.meta is not MetaDataImzMl; cannot populate from ImzML parser.")
 
-        self.ms.meta.populate_from_parser(self.parser)
+        meta = self.ms.meta
+        meta.populate_from_parser(self.parser)
+        zero_based, inferred_width, inferred_height = self._source_geometry
+        width = int(meta.max_count_of_pixels_x) # type: ignore
+        height = int(meta.max_count_of_pixels_y) # type: ignore
+        # Zero-based exporters may record the last pixel index instead of the count.
+        if width <= 0 or (zero_based and width < inferred_width):
+            meta.max_count_of_pixels_x = inferred_width
+        if height <= 0 or (zero_based and height < inferred_height):
+            meta.max_count_of_pixels_y = inferred_height
+        if zero_based:
+            logger.info(
+                "Converted zero-based imzML X/Y to one-based coordinates, image size %d x %d.",
+                meta.max_count_of_pixels_x, meta.max_count_of_pixels_y,
+            )
 
         logger.info("Metadata extraction completed.")
 
@@ -258,30 +315,21 @@ class MSDataManagerImzML(MSDataManager):
                 swap_base.with_suffix(suffix).unlink(missing_ok=True)
 
     def copy_meta(self, source_dm: MSDataManager):
-        # 检查 source_dm.ms.meta 是否也是 MetaDataImzMl 类型（或其子类）
-        if isinstance(source_dm.ms.meta, type(self.ms.meta)):
-            self.ms.meta.copy(source_dm.ms.meta)
-        else:
-            logger.warning("Source and target metadata types do not match.")
+        """Copy metadata from another data manager, dropping fields that may change here.
+
+        MetaDataBase.copy matches by field name, so cross-type sources
+        (e.g. MetaDataZarr from a spectra Zarr input) copy their shared
+        fields; source-only fields are ignored (LOGIC-01).
+        """
+        self.ms.meta.copy(source_dm.ms.meta)
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         self.close()
 
-    def _ensure_multithread_mode(self, max_threads: int = 0) -> None:
-        """Apply thread configuration and reject single-thread mode for direct I/O generators."""
-        if max_threads != 0 and max_threads != self.max_threads:
-            self.max_threads = max_threads
-
-        if self.max_threads < 2:
-            raise ValueError("Single-thread mode is not supported. Please set max_threads >= 2.")
-
     def _prepare_direct_read_context(
         self,
-        max_threads: int,
     ) -> tuple[matrix_tools.IbdFileLayout, bool, np.ndarray | None, np.ndarray]:
         """Build and return common context shared by matrix and flat generators."""
-        self._ensure_multithread_mode(max_threads)
-
         layout = matrix_tools.extract_ibd_layout(
             self.parser,
             self.ibd_filepath,
@@ -293,6 +341,8 @@ class MSDataManagerImzML(MSDataManager):
             np.asarray(self.ms.shared_mz_list, dtype=self.mz_dtype) if is_continuous else None
         )
         target_indices = matrix_tools.filter_target_indices(layout.coordinates, self.target_locs)
+        if self.source_zero_based:
+            layout.coordinates[:, :2] += 1
 
         return layout, is_continuous, shared_mz, target_indices
 
@@ -300,7 +350,6 @@ class MSDataManagerImzML(MSDataManager):
         self,
         batch_size: int = 256,
         include_mz: bool = True,
-        max_threads: int = 0,
     ) -> Generator[tuple, Any, None]:
         """
         Read data directly from .ibd into pre-allocated NumPy matrices.
@@ -315,7 +364,7 @@ class MSDataManagerImzML(MSDataManager):
                 - Continuous → shared_mz (1-D)
                 - Processed + include_mz → mz_matrix (2-D)
         """
-        layout, is_continuous, shared_mz, target_indices = self._prepare_direct_read_context(max_threads)
+        layout, is_continuous, shared_mz, target_indices = self._prepare_direct_read_context()
         total = len(target_indices)
         if total == 0:
             return
@@ -349,7 +398,7 @@ class MSDataManagerImzML(MSDataManager):
                 intensity,
                 mz_data if (not is_continuous and include_mz) else None,
                 self.threads_executor,
-                self.max_threads,
+                self.read_workers,
             )
             yield (mz_data, intensity, lengths, coords)
 
@@ -357,7 +406,6 @@ class MSDataManagerImzML(MSDataManager):
         self,
         batch_size: int = 256,
         include_mz: bool = True,
-        max_threads: int = 0,
     ) -> Generator[tuple, Any, None]:
         """
         Read data directly from .ibd into a flat 1D array.
@@ -365,7 +413,6 @@ class MSDataManagerImzML(MSDataManager):
         Args:
             batch_size: The number of spectra per batch.
             include_mz: For Processed data only, True returns mz_flat, False returns None for mz.
-            max_threads: Number of threads to use, must be >= 2.
 
         Yields:
             (mz_data, intensity_flat, lengths, coordinates)
@@ -374,7 +421,7 @@ class MSDataManagerImzML(MSDataManager):
                 - Continuous → shared_mz (1-D, not flattened per spectrum)
                 - Processed + include_mz → mz_flat (1-D flat array)
         """
-        layout, is_continuous, shared_mz, target_indices = self._prepare_direct_read_context(max_threads)
+        layout, is_continuous, shared_mz, target_indices = self._prepare_direct_read_context()
         total = len(target_indices)
         if total == 0:
             return
@@ -413,7 +460,7 @@ class MSDataManagerImzML(MSDataManager):
                 mz_data if (not is_continuous and include_mz) else None,
                 offsets,
                 self.threads_executor,
-                self.max_threads,
+                self.read_workers,
             )
             yield (mz_data, intensity_flat, lengths, coords)
 

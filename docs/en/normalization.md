@@ -47,7 +47,7 @@ massflow.preprocess.api.PreprocessorAPI.normalization(
 
   - `scale`: optional target value. It must be finite and non-negative. After normalization, the total intensity (TIC), the RMS, or the intensity of the reference peak equals this value. If it is `None` (default), the Python backend uses the number of points in each spectrum for TIC and RMS, and 1 for the reference peak. A common use is to set TIC-normalized data to 1,000 or 10,000 for easier numerical display.
 
-  - `ref`: target internal-standard *m/z* value for `method="ref_numba"`; setting it explicitly is recommended. If it is omitted, the value in the middle of the *m/z* data of the current batch is used as a temporary reference, which can differ between batches. The Cardinal backend always requires `ref`.
+  - `ref`: target internal-standard *m/z* value. It is required for `method="ref_numba"`.
 
   - `ref_tolerance`: matching tolerance for the reference peak, used by `ref_numba` on the Python backend. Default: `0.1 Da`. The value must be finite and non-negative. Cardinal ignores a non-default value with a warning.
 
@@ -127,7 +127,7 @@ The following matching and warning rules describe the Python backend.
 
 Reference-peak normalization uses a predefined ion peak as a reference and scales the other peaks in each spectrum according to the intensity of that reference peak. If `scale` is set, the normalized result is multiplied by `scale`.
 
-Set `ref` explicitly to the internal-standard or other stable reference ion, and choose `ref_tolerance` in Da. Do not rely on the temporary per-batch reference that is used when `ref` is omitted. The nearest m/z point within tolerance supplies the normalization intensity. If no point matches, or the matched intensity is non-positive or NaN, that spectrum keeps its original intensities (without applying `scale`), and a warning summarizes the affected spectra.
+Set `ref` to the internal-standard or other stable reference ion, and choose `ref_tolerance` in Da. The nearest m/z point within tolerance supplies the normalization intensity. If no point matches, or the matched intensity is non-positive or NaN, that spectrum keeps its original intensities (without applying `scale`), and a warning summarizes the affected spectra.
 
 
 

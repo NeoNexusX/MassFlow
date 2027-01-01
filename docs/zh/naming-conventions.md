@@ -59,9 +59,9 @@
 | `intensity`、`intensity_flat` | 强度；`_flat` 表示多条谱图的数值依次连接 |
 | `lengths` | 每条谱图的数据点数量 |
 | `coordinates` | 像素坐标，顺序为 `x, y, z` |
-| `batch_size`、`max_threads`、`temp_dir`、`output_path` | 批次大小、线程数、临时文件夹、结果路径 |
+| `batch_size`、`temp_dir`、`output_path` | 批次大小、临时文件夹、结果路径 |
 
-这些参数的顺序并不处处相同。例如，`MSDataManagerImzML.add_spectrum()` 的顺序为 `mz, intensity, coordinates`，而底层的 `MSIZarrWriter.add_spectrum()` 为 `intensity, coordinates, mz`。使用前请核对函数签名，或按名称传递参数。
+这些参数的顺序并不处处相同。例如，分批生成器返回 `mz, intensity, lengths, coordinates`，而 `write_flat_batch()` 的参数顺序为 `intensity_flat, lengths, coordinates, mz_axis`。使用前请核对函数签名，或按名称传递参数。
 
 ## 元数据字段
 

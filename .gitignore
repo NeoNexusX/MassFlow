@@ -224,6 +224,7 @@ logs/
 *.ipynb
 *.pymon
 *.benchmark
-*temp*/*
+**/*temp*/
+!.github/ISSUE_TEMPLATE/
 *.cpp
 .idea/

@@ -1,23 +1,26 @@
 # Based on ImzMLWriter from pyimzML (Apache License 2.0), modified.
-"""
-Main optimizations:
-1. Remove SHA-1 hash calculation (use fixed placeholder)
-2. Remove statistics calculation (min/max/base peak/TIC use 0 placeholders)
-3. Optimize continuous mode (no m/z array comparison check)
-4. Avoid unnecessary memory copying (zero-copy write strategy)
-5. Remove rounding operation (rounding in compression mode)
+"""Fast imzML writer for single spectra and whole batches.
+
+- Arrays are written directly, without a copy per spectrum.
+- The SHA-1 checksum of the ibd file is not computed; the file contains zeros instead.
+- Statistics per spectrum (m/z range, base peak, TIC) are 0 as well, unless they are
+  requested for spectra that are added one by one.
+- Continuous mode writes the first m/z axis and does not compare those of later spectra.
+- Values are not rounded before compression.
 """
 
 from __future__ import print_function
 
-import os
 import uuid as uuid_module
-from collections import namedtuple, OrderedDict
+import zlib
+from collections import namedtuple
 from typing import Optional, List, Tuple, Union, Any
 import numpy as np
 
 from wheezy.template import Engine, CoreExtension, DictLoader
-from pyimzml.compression import NoCompression
+from pyimzml.compression import NoCompression, ZlibCompression
+
+from massflow.tools.funs import strip_known_suffix
 
 _Spectrum = namedtuple(
     "_Spectrum",
@@ -161,20 +164,16 @@ IMZML_TEMPLATE = """\
 
 
 PLACEHOLDER_SHA1 = "0" * 40
+_MZ_COMPARE_CHUNK_SIZE = 64 * 1024
 
 
 class ImzMLWriter:
-    """
-    High-performance imzML writer - Drop-in Replacement for pyimzml.ImzMLWriter
+    """Write spectra to an imzML/ibd pair, one by one or in batches.
 
-    Extremely optimized for "Swap to Disk" scenarios, write speed approaching physical disk limits.
-
-    Optimization strategies:
-    1. Completely remove SHA-1/MD5 hash calculation (use fixed placeholder)
-    2. Optionally skip statistics calculation (min/max/base peak/TIC)
-    3. No m/z array comparison in continuous mode (trust caller)
-    4. Zero-copy write strategy (avoid array copying during dtype conversion)
-    5. Remove compression rounding operation
+    ``mode`` is "continuous" (one m/z axis for all spectra), "processed" (one per spectrum)
+    or "auto". In auto mode equal m/z arrays are stored once, and the file is continuous if
+    there is only one. ``compute_stats`` writes the m/z range, base peak and TIC of spectra
+    added one by one; batches always get 0.
     """
 
     def __init__(
@@ -202,14 +201,14 @@ class ImzMLWriter:
         self.compute_stats = compute_stats
 
         # File path processing
-        self.run_id = os.path.splitext(output_filename)[0]
+        self.run_id = strip_known_suffix(output_filename)
         self.filename = self.run_id + ".imzML"
         self.ibd_filename = self.run_id + ".ibd"
         self._finished = False
 
         # Open files
         self.xml = open(self.filename, "w")  # pylint: disable=W1514
-        self.ibd = open(self.ibd_filename, "wb")
+        self.ibd = open(self.ibd_filename, "w+b" if mode == "auto" else "wb")
 
         # UUID
         self.uuid = uuid_module.uuid4()
@@ -235,9 +234,10 @@ class ImzMLWriter:
         # Continuous mode: Store position information of the first m/z array
         self.first_mz: Optional[Tuple[int, int, int]] = None
 
-        # LRU cache needed for auto mode (maintain compatibility)
-        self._lru_cache: OrderedDict = OrderedDict()
-        self._lru_maxlen = 10
+        # Auto mode retains every distinct m/z location, without retaining arrays.
+        self._mz_index: dict[Tuple[int, bytes], List[Tuple[int, int, int]]] = {}
+        self._mz_compare_buffer = bytearray()
+        self._auto_has_multiple_mz = False
         self._auto_detected_mode: Optional[str] = None
 
         # Polarity setting
@@ -308,6 +308,86 @@ class ImzMLWriter:
         """Write m/z array"""
         return self._write_binary_fast(mzs, self.mz_dtype)
 
+    def _get_previous_mz(self, mzs: np.ndarray) -> Tuple[int, int, int]:
+        """Reuse an indexed m/z array only after comparing its stored bytes."""
+        length = len(mzs)
+        # Sample bytes keep NaN payloads and signed zero consistent with comparison.
+        samples = b""
+        if length:
+            samples = b"".join(
+                mzs[i].tobytes()
+                for i in (0, length // 4, length // 2, 3 * length // 4, length - 1)
+            )
+        key = (length, samples)
+        candidates = self._mz_index.get(key)
+
+        if candidates is not None:
+            write_offset = self.ibd.tell()
+            data = memoryview(mzs).cast("B")
+            try:
+                for mz_data in candidates:
+                    self.ibd.seek(mz_data[0])
+                    if self._stored_mz_matches(data, mz_data[2]):
+                        return mz_data
+            finally:
+                self.ibd.seek(write_offset)
+
+        mz_data = self._write_mz(mzs)
+        if self._mz_index:
+            self._auto_has_multiple_mz = True
+        if candidates is None:
+            self._mz_index[key] = [mz_data]
+        else:
+            candidates.append(mz_data)
+        return mz_data
+
+    def _stored_mz_matches(self, data: memoryview, encoded_length: int) -> bool:
+        """Compare the m/z block at the current file position in bounded chunks."""
+        if not self._mz_compare_buffer:
+            self._mz_compare_buffer = bytearray(_MZ_COMPARE_CHUNK_SIZE)
+        buffer = self._mz_compare_buffer
+        buffer_view = memoryview(buffer)
+
+        if isinstance(self.mz_compression, ZlibCompression):
+            return self._stored_zlib_mz_matches(data, encoded_length, buffer_view)
+        if not isinstance(self.mz_compression, NoCompression):
+            raise ValueError("Auto-mode m/z reuse supports NoCompression and ZlibCompression.")
+
+        for start in range(0, len(data), len(buffer)):
+            size = min(len(buffer), len(data) - start)
+            if self.ibd.readinto(buffer_view[:size]) != size: # type: ignore
+                raise EOFError("Incomplete m/z block in ibd file.")
+            chunk = buffer if size == len(buffer) else buffer[:size]
+            if chunk != data[start : start + size]:
+                return False
+        return True
+
+    def _stored_zlib_mz_matches(
+        self, data: memoryview, encoded_length: int, buffer: memoryview
+    ) -> bool:
+        """Limit both compressed input and decoded output to the comparison chunk size."""
+        decoder = zlib.decompressobj()
+        remaining = encoded_length
+        start = 0
+        pending: Union[bytes, memoryview] = b""
+        while not decoder.eof:
+            if not pending and remaining:
+                size = min(len(buffer), remaining)
+                if self.ibd.readinto(buffer[:size]) != size: # type: ignore
+                    raise EOFError("Incomplete compressed m/z block in ibd file.")
+                pending = buffer[:size]
+                remaining -= size
+
+            chunk = decoder.decompress(pending, len(buffer))
+            pending = decoder.unconsumed_tail
+            end = start + len(chunk)
+            if bytearray(chunk) != data[start:end]:
+                return False
+            start = end
+            if not chunk and not pending and not remaining and not decoder.eof:
+                raise EOFError("Incomplete zlib stream in ibd file.")
+        return start == len(data)
+
     def _write_intensities(self, intensities: np.ndarray) -> Tuple[int, int, int]:
         """Write intensity array"""
         offset = self.ibd.tell()
@@ -377,21 +457,8 @@ class ImzMLWriter:
             mz_offset, mz_len, mz_enc_len = self._write_mz(mzs)
 
         elif self.mode == "auto":
-            # Auto mode: Use simplified cache strategy
-            mz_key = (
-                len(mzs),
-                mzs[0] if len(mzs) > 0 else 0,
-                mzs[-1] if len(mzs) > 0 else 0,
-            )
-            if mz_key in self._lru_cache:
-                mz_offset, mz_len, mz_enc_len = self._lru_cache[mz_key]
-            else:
-                mz_data = self._write_mz(mzs)
-                self._lru_cache[mz_key] = mz_data
-                # Simple LRU: Delete oldest when exceeding limit
-                if len(self._lru_cache) > self._lru_maxlen:
-                    self._lru_cache.popitem(last=False)
-                mz_offset, mz_len, mz_enc_len = mz_data
+            mzs = np.ascontiguousarray(mzs, dtype=self.mz_dtype)
+            mz_offset, mz_len, mz_enc_len = self._get_previous_mz(mzs)
         else:
             raise ValueError(f"Unknown mode: {self.mode}")
 
@@ -631,7 +698,7 @@ class ImzMLWriter:
             if self._auto_detected_mode is not None:
                 mode = self._auto_detected_mode
             else:
-                mode = "processed" if len(self._lru_cache) > 1 else "continuous"
+                mode = "processed" if self._auto_has_multiple_mz else "continuous"
         else:
             mode = self.mode
 

@@ -150,7 +150,6 @@ massflow.preprocess.helper.peak_align_helper.reference_computer(
     tolerance: Optional[float] = None,
     units: str = "ppm",
     batch_size: int = 256,
-    max_threads: int = 2,
     min_count: Optional[int] = None,
     min_frequency: Optional[float] = None,
 ) -> tuple[NDArray, float]
@@ -205,7 +204,7 @@ graph TD
 
 ## 错误处理
 
-- `units` 为 `"ppm"` 或 `"relative"` 时按相对单位处理，其他取值一律按绝对单位（Da）处理，且区分大小写。
+- `units` 必须为 `"da"` 或 `"ppm"`，不区分大小写，否则 `peak_align` 抛出 `ValueError`。
 - `min_count`的输入必须为正整数，否则抛出 `ValueError`。
 - `min_frequency`的输入必须在 [0, 1] 范围内，否则抛出 `ValueError`。
 - `reference` 为空或未按升序排列、`tolerance` 不为正数时抛出 `ValueError`。这两项在处理数据时才检查，因此流程会以 `RuntimeError: Async preprocessing pipeline failed.` 结束，`ValueError` 会作为起因显示在报错信息中。
