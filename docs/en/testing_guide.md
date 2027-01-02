@@ -83,10 +83,10 @@ Finally, **correctness of results**. Judging whether the code runs correctly dep
 | Preprocessing of spectra | `test_baseline.py`, `test_noise_reduction.py`, `test_normalization.py`, `test_est.py` (noise estimation) |
 | Peak picking and alignment | `test_peak_kernels.py` (also baseline, noise estimation, and normalization), `test_peak_pick.py`, `test_peak_alignment.py` |
 | Peak filtering | `test_isotope_filter.py`, `test_adduct_filter.py`, `test_peak_filter.py` (statistical and isotope filters) |
-| Preprocessing pipeline | `test_async_pipeline.py`, `test_numba_runtime.py`, `test_main_plot.py` (the example script `main.py`) |
-| Ion images | `test_ion_image_binary.py`, `test_ion_image_h5.py`, `test_ion_image_zarr.py`, `test_ion_image_dataloader_benchmark.py`, `test_plot_ion_image.py` |
-| UMAP and KMeans | `test_umap_kmeans.py` |
-| Utility functions | `test_tools.py` |
+| Preprocessing pipeline | `test_async_pipeline.py`, `test_concurrency.py`, `test_main_plot.py` (the example script `main.py`) |
+| Ion images | `test_ion_image_binary.py`, `test_ion_image_h5.py`, `test_ion_image_h5_coordinates.py`, `test_ion_image_zarr.py`, `test_ion_image_dataloader_benchmark.py`, `test_plot_ion_image.py` |
+| UMAP, KMeans, and region masks | `test_umap_kmeans.py`, `test_region_mask.py` |
+| Utility functions | `test_tools.py`, `test_logger.py` |
 
 ### Tests Without Example Data
 
@@ -94,7 +94,8 @@ The following files create their own small datasets and run in any checkout:
 
 ```bash
 pytest tests/test_peak_kernels.py tests/test_isotope_filter.py tests/test_adduct_filter.py
-pytest tests/test_ms_data_manager_zarr.py tests/test_numba_runtime.py tests/test_main_plot.py
+pytest tests/test_ms_data_manager_zarr.py tests/test_concurrency.py tests/test_main_plot.py
+pytest tests/test_ion_image_h5_coordinates.py tests/test_logger.py tests/test_region_mask.py
 ```
 
 ### Tests With Example Data

@@ -46,9 +46,8 @@ For imzML data, `load_head_data()` also prints the metadata and one randomly sel
 
 | Parameter | Meaning |
 | --- | --- |
-| `filepath` | Path of the `.imzML` file. The `.ibd` file with the same name must be in the same folder. Apart from the dot before the extension, the file name must not contain any dots. If `filepath` is omitted, the manager writes to temporary files that are deleted when it is closed |
-| `target_locs` | Loads only a rectangular region: `([x1, y1], [x2, y2])`, with both corners included |
-| `max_threads` | Number of threads for reading batches, default `8`. imzML data need at least 2 threads |
+| `filepath` | Path of the `.imzML` file. The `.ibd` file with the same name must be in the same folder. If `filepath` is omitted, the manager writes to temporary files that are deleted when it is closed |
+| `target_locs` | Loads only a rectangular region: `([x1, y1], [x2, y2])`, with both corners included and in the coordinates of the file |
 | `temp_dir` | Folder for the temporary files when `filepath` is omitted |
 | `mz_dtype`, `intensity_dtype` | Data types for batches and for written files, default `np.float64` and `np.float32` |
 | `ms` | Existing `MassSpectrumSet` to be filled. It is normally not needed because the manager creates its own |
@@ -56,6 +55,12 @@ For imzML data, `load_head_data()` also prints the metadata and one randomly sel
 `MSDataManagerZarr` accepts the same parameters. In addition, it has `mode` (`"r"` for reading, the default, or `"w"` for writing) and, for writing, `storage_mode`, `chunk_size`, `compute_tic`, and `compute_rms`. It opens stores with a `spectra` group: files written with `output_format="spectra_zarr"` and also ion-image Zarr files, which contain the spectra by default.
 
 Close the manager with `dm.close()` when you no longer need it, or use a `with` block.
+
+### Coordinates of imzML Files
+
+Pixel coordinates in imzML files start at 1, but some programs write them from 0. MassFlow recognizes such files by a 0 in the x or y coordinates and adds 1 to x and y when it reads them. Loaded spectra and batches therefore always start at 1; z is not changed. `dm.source_zero_based` tells you whether the file itself starts at 0.
+
+`target_locs` refers to the coordinates as they are stored in the file. If a region contains no pixel, a warning is logged and no spectra are loaded.
 
 ## Spectrum
 
@@ -139,7 +144,7 @@ Both generators return the same four items for each batch:
 
 - In `matrix_generator()`, the rows of processed data are filled with zeros up to the longest spectrum of the batch.
 - With `include_mz=False`, the *m/z* values of processed data are not read, and `mz` is `None`.
-- `max_threads=0` (default) uses the setting of the manager. For imzML, another value of at least 2 replaces this setting; a single thread is not supported and raises a `ValueError`. The Zarr manager ignores `max_threads`.
+- The number of reading threads follows the concurrency budget; see [Concurrency Control](./concurrency.md).
 - `target_locs` applies to the batches as well.
 
 ## Writing Data
@@ -178,8 +183,26 @@ with MSDataManagerImzML(filepath="output/copy.imzML") as target_dm:
 dm.close()
 ```
 
-- imzML files are complete after `close()`. The output folder must exist. `MSDataManagerImzML` can also write single spectra with `add_spectrum(mz, intensity, coordinates)`.
-- For Zarr, open `MSDataManagerZarr` with `mode="w"` and call `finalize()` before closing; a file that has not been finalized cannot be read. Missing folders are created. Every spectrum must contain at least one point; otherwise, a `ValueError` is raised. An example is given in [MassFlow Metadata](./metadata.md#copying-metadata-to-an-output).
+- imzML files are complete after `close()`. The output folder must exist. `MSDataManagerImzML` can also write single spectra with `add_spectrum(mz, intensity, coordinates)`. It does not compute the SHA-1 checksum of the `.ibd` file or the *m/z* range, base peak, and total ion current of each spectrum; the imzML file contains 0 in their place.
+- For Zarr, open `MSDataManagerZarr` with `mode="w"` and call `finalize()` before closing; a file that has not been finalized cannot be read. Missing folders are created. Processed data may contain spectra without points; in continuous data, every spectrum must have as many points as the shared *m/z* axis. An example is given in [MassFlow Metadata](./metadata.md#copying-metadata-to-an-output).
+
+### Exporting to imzML
+
+`export_imzml` converts spectra Zarr data and the ion-image formats to imzML, for example to open the results in other programs:
+
+```python
+from massflow.data_manager import IonImageDataManagerZarr
+from massflow.tools.export_imzml import export_imzml
+
+with IonImageDataManagerZarr(filepath="data/example_ion_image.zarr", mode="r") as source:
+    imzml_path = export_imzml(source, "output/exported.imzML")
+```
+
+- The function returns the path of the imzML file. Missing folders are created, and the source stays open.
+- The spectrum type, polarity, and scan settings are taken from the source; other metadata are not included. As in every imzML file that MassFlow writes, the checksum and the statistics of the spectra are 0.
+- `batch_size` (default `256`) is the number of spectra written at once. With `mask`, an array of shape `(height, width)`, only the pixels with a value other than 0 are exported.
+- Ion-image data are first rearranged in a temporary file, which is as large as the intensities of the output. `temp_dir` sets its folder.
+- An imzML file is also accepted as the source, but it cannot be overwritten.
 
 ## Ion-Image Managers
 

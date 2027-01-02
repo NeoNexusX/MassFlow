@@ -170,13 +170,10 @@ plot_spectrum(
 同时会生成辅助比较信息：
 
 - `Range`：`base` 质谱的 *m/z* 范围；
-- `Correlation`：两条谱强度序列的 Pearson 相关系数；
-- `TIC ratio`：`target` 总强度 / `base` 总强度；
 - `SNR orig`：`base` 的信噪比；
-- `SNR den`：`target` 的信噪比；
-- `SNR improvement`：`target SNR / base SNR`。
+- `SNR den`：`target` 的信噪比。
 
-这些数值按完整谱图计算，不受 `mz_range` 影响。`Correlation` 和 `TIC ratio` 按较短谱图的长度逐点比较，因此只有两条质谱的 *m/z* 位置相同时才有意义，例如噪声抑制前后的谱图。任意一条质谱不超过 5 个数据点时，不显示这些信息。
+设置了 `mz_range` 时，只使用该范围内的数据点。任意一条质谱在其中不超过 5 个数据点时，不显示这些信息。
 
 ![Snipaste_2026-08-11_20-45-03](https://official-oss.oss-cn-hongkong.aliyuncs.com/docs/Snipaste_2026-08-11_20-45-03.jpg_view)
 

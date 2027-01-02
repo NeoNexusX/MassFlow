@@ -81,7 +81,13 @@ class MetaDataZarr(MetaDataBase):
             if json_value is not None:
                 group.attrs[key] = json_value
         if self.mask is not None:
-            group.create_array("mask", data=np.asarray(self.mask), overwrite=True)
+            mask_array = np.asarray(self.mask)
+            group.create_array(
+                "mask",
+                data=mask_array,
+                chunks=tuple(max(1, int(dim)) for dim in mask_array.shape),
+                overwrite=True,
+            )
 
     def copy(self, other: MetaDataBase, exclude: bool = True):
         """Copy compatible metadata fields from another metadata object."""

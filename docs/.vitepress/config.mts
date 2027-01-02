@@ -174,6 +174,7 @@ export default withMermaid(
           text: '环境配置',
           collapsed: false,
           items: [
+            {text: '并发控制', link: '/zh/concurrency'},
             {text: 'R 环境配置', link: '/zh/r_environment_setup'}
           ]
         }
@@ -224,6 +225,7 @@ export default withMermaid(
           text: 'Environment Setup',
           collapsed: false,
           items: [
+            {text: 'Concurrency Control', link: '/concurrency'},
             {text: 'R Environment Setup', link: '/r_environment_setup'}
           ]
         }

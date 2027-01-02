@@ -33,14 +33,30 @@ If you are not familiar with Jupyter Notebook, please read [Best Practices](./ju
 ```python
 massflow.segmentation.SegmentationPipeline.run_umap_kmeans(
     *,
-    sample_ratio: float = 0.1,
+    sample_ratio: float = 1.0,
     transform_batch_size: int | None = 1024,
     dpi: int = 600,
     save_images: bool = True,
     save_matrix: Literal["npz", "zarr"] | None = None,
     n_components: int = 3,
     umap_metric: str = "cosine",
+    n_neighbors: int = 15,
+    min_dist: float = 0.1,
+    spread: float = 1.0,
+    n_epochs: int | None = None,
+    learning_rate: float = 1.0,
+    umap_init: str | np.ndarray = "recursive",
+    umap_compatibility_layout: bool = False,
+    umap_anchor_sample_size: int = 4096,
+    umap_verbose: bool = False,
+    repulsion_strength: float = 1.0,
+    negative_sample_rate: int = 5,
     n_clusters: int = 10,
+    kmeans_init: KMeansInit = "k-means++",
+    n_init: int | Literal["auto"] = "auto",
+    max_iter: int = 300,
+    tol: float = 1e-4,
+    algorithm: Literal["lloyd", "elkan"] = "lloyd",
     random_state: int | None = None,
     show: bool = False,
 ) -> UmapKmeansResult
@@ -49,8 +65,11 @@ massflow.segmentation.SegmentationPipeline.run_umap_kmeans(
 - Function: runs UMAP and KMeans using the mass-spectrometry features of each pixel and generates spatial clustering results.
 - Parameters: this page focuses on KMeans-related parameters:
   - `n_clusters`: number of classes, default `10`. The current implementation supports `1–20`. Larger values produce finer segmentation, but the same tissue region is also more likely to be split into several smaller classes.
-  - `random_state`: fixing the random seed makes repeated results easier to compare, but UMAP then runs single-threaded and takes longer.
-  - `transform_batch_size`: number of pixels processed in each batch during subsequent UMAP transformation, default `1024`. The input must be a positive integer or `None`, which also means `1024`. Larger values may be faster but use more memory; reduce this value if memory is insufficient.
+  - `n_init`: number of KMeans runs with different starting centers; the best result is kept. With `"auto"` (default), one run is made for `kmeans_init="k-means++"` and for given centers, and ten runs for `"random"` and for a function.
+  - `kmeans_init`: how the starting centers are chosen, default `"k-means++"`. Other options are `"random"`, an array of shape `(n_clusters, n_components)`, and a function that receives the feature matrix, the number of classes, and a random number generator and returns the centers.
+  - `max_iter`, `tol`: a run ends after `max_iter` iterations (default `300`) or as soon as the centers change by less than the relative tolerance `tol` (default `1e-4`).
+  - `algorithm`: `"lloyd"` (default) or `"elkan"`. `"elkan"` can be faster if the classes are well separated, but uses more memory.
+  - `random_state`: random seed for UMAP and KMeans, default `None`. With a fixed value, repeated runs give the same result as long as the [concurrency budget](./concurrency.md) is the same.
   - `save_images`: whether to save UMAP and KMeans images (`umap_image.png` and `kmeans_image.png`), default `True`.
   - `save_matrix`: whether to save clustering results that can be loaded again. `"npz"` writes `umap_kmeans_result.npz`, `"zarr"` writes `umap_kmeans_result.zarr`; both also write `kmeans_label_colors.json`. With `None` (default), nothing is saved.
   - `dpi`: resolution of saved images, default `600`.
@@ -89,8 +108,9 @@ Continue using the `pipeline` created above:
 
 ```python
 result = pipeline.run_umap_kmeans(
-    sample_ratio=0.1,
+    sample_ratio=1.0,
     n_clusters=10,
+    n_init="auto",
     random_state=0,
     save_images=True,
     save_matrix="zarr",
@@ -100,6 +120,8 @@ result = pipeline.run_umap_kmeans(
 
 This step first obtains low-dimensional features for each pixel, then uses KMeans to assign the pixels to different classes and maps the clustering result back to tissue space.
 
+The KMeans classes are based on all UMAP features. If important regions are not separated with the default of three features, try a larger value, such as `n_components=10`. The UMAP image still shows the first three.
+
 
 
 To inspect the correspondence between class labels and colors in the image, run:
@@ -108,7 +130,7 @@ To inspect the correspondence between class labels and colors in the image, run:
 result.print_label_colors()
 ```
 
-A result saved with `save_matrix` can be loaded later, so that UMAP and KMeans do not need to run again. Use `UmapKmeansResult.from_npz()` for a result saved as `"npz"`:
+A result saved with `save_matrix` can be loaded later, so that UMAP and KMeans do not need to run again. Use `UmapKmeansResult.from_npz()` for a result saved as `"npz"`. Results saved by earlier versions can be loaded as well:
 
 ```python
 from massflow.segmentation import SegmentationPipeline, UmapKmeansResult
@@ -315,10 +337,11 @@ pipeline.apply_region_mask(
 - Function: applies the confirmed region mask to the original data and generates a new MSI dataset.
 - Parameters:
   - `output_path`: path for saving the new dataset.
-  - `batch_size`: number of spectra (imzML) or ion images (Binary/H5/Zarr) processed in each batch, default `256`. It must be positive.
-  - `temp_dir`: temporary directory used only when writing imzML; it can be omitted.
-- Output: returns a new data manager of the same type as the input.
-- Supported data: imzML and ion-image Binary/H5/Zarr. A region mask cannot be applied to spectra Zarr data (`MSDataManagerZarr`).
+  - `batch_size`: number of spectra (imzML and spectra Zarr) or ion images (Binary/H5/Zarr) processed in each batch, default `256`. It must be positive.
+  - `temp_dir`: directory for temporary files, which are only needed when ion-image data are written as imzML; it can be omitted.
+- Output: returns a data manager with the new dataset. If `output_path` ends with `.imzML`, the output is imzML, whatever the format of the input. Otherwise, it has the format of the input.
+- Supported data: imzML, spectra Zarr, and ion-image Binary/H5/Zarr.
+- The source dataset cannot be overwritten; a `ValueError` is raised if `output_path` refers to it.
 
 Example:
 
@@ -334,6 +357,18 @@ masked = pipeline.apply_region_mask(
 ```
 
 This step generates a new MSI dataset according to the confirmed region mask.
+
+The mask can also be applied to an ion-image file of the same data. UMAP and KMeans need spectra, so run them on the spectra first, and then pass the result to a second pipeline:
+
+```python
+from massflow.data_manager import IonImageDataManagerZarr
+from massflow.segmentation import SegmentationPipeline
+
+ion_dm = IonImageDataManagerZarr(filepath="data/example_ion_image.zarr", mode="r")
+ion_pipeline = SegmentationPipeline(ion_dm, result=result)
+ion_pipeline.remove_clusters([0])
+masked_images = ion_pipeline.apply_region_mask("data/tissue_only.zarr")
+```
 
 
 
@@ -388,7 +423,7 @@ When processing a new dataset for the first time, `remove_clusters()` is recomme
 - Before running `remove_clusters()`, `remove_background()`, or `keep_clusters()`, you must first run `run_umap_kmeans()` or load an existing `UmapKmeansResult`; otherwise, a `RuntimeError` is raised.
 - A region mask must be generated before `apply_region_mask()`; otherwise, a `RuntimeError` is raised.
 - The mask shape passed to `apply_region_mask()` must match the spatial dimensions of the data. If the mask retains no pixels, a `ValueError` is raised.
-- UMAP/KMeans supports imzML, spectra Zarr (`MSDataManagerZarr`), and ion-image Binary/H5/Zarr data managers. `apply_region_mask()` supports the same types except `MSDataManagerZarr`.
+- UMAP/KMeans supports imzML and spectra Zarr (`MSDataManagerZarr`). For ion-image data, a `TypeError` is raised. `apply_region_mask()` supports all of these formats.
 
 ## References
 

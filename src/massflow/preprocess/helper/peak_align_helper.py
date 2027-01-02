@@ -96,13 +96,12 @@ def _input_validation(
 
 
 def _mz_batches(
-    data_manager: MSDataManager, batch_size: int, max_threads: int = 0
+    data_manager: MSDataManager, batch_size: int
 ) -> Iterator[tuple[NDArray, NDArray, bool]]:
     """Yield the m/z values and spectrum lengths of each batch, and whether it shares one axis."""
     for mz_data, intensity, lengths, _ in data_manager.flat_generator(
         batch_size=batch_size,
         include_mz=True,
-        max_threads=max_threads,
     ):
         if mz_data is None or lengths.size == 0:
             continue
@@ -111,7 +110,7 @@ def _mz_batches(
 
 
 def _survey_spectra(
-    data_manager: MSDataManager, scale: MzScale, batch_size: int, max_threads: int = 0
+    data_manager: MSDataManager, scale: MzScale, batch_size: int
 ) -> tuple[float, float, NDArray]:
     """Return the m/z range of the data and the distance of the closest peaks per spectrum.
 
@@ -119,7 +118,7 @@ def _survey_spectra(
     only a single m/z value of their own do not count for the range.
     """
     low, high, gaps = math.inf, -math.inf, []
-    for mz_arr, lengths, is_shared_mz in _mz_batches(data_manager, batch_size, max_threads):
+    for mz_arr, lengths, is_shared_mz in _mz_batches(data_manager, batch_size):
         if is_shared_mz:
             # All spectra have this one axis, so its gap counts once for each of them.
             _, first, last, gap = compute.measure_axis_jit(mz_arr, scale.relative)
@@ -147,13 +146,12 @@ def _gather_on_grid(
     tolerance: float,
     scale: MzScale,
     batch_size: int,
-    max_threads: int = 0,
 ) -> tuple[NDArray, NDArray]:
     """Return the mean m/z and the number of peaks at each grid point that has any."""
     mz_sums = np.zeros(grid.size, dtype=np.float64)
     counts = np.zeros(grid.size, dtype=np.int64)
 
-    for mz_arr, lengths, is_shared_mz in _mz_batches(data_manager, batch_size, max_threads):
+    for mz_arr, lengths, is_shared_mz in _mz_batches(data_manager, batch_size):
         if is_shared_mz:
             # Spectra of equal length hold the same peaks, so assign those only once.
             for length, n_spectra in zip(*np.unique(lengths, return_counts=True)):
@@ -252,7 +250,6 @@ def reference_computer(
     tolerance: Optional[float] = None,
     units: str = "ppm",
     batch_size: int = 256,
-    max_threads: int = 2,
     min_count: Optional[int] = None,
     min_frequency: Optional[float] = None,
 ) -> Tuple[NDArray, float]:
@@ -264,7 +261,7 @@ def reference_computer(
     _validate_reference_filter_args(min_count, min_frequency)
     scale = MzScale.from_units(units)
 
-    low, high, gaps = _survey_spectra(data_manager, scale, batch_size, max_threads)
+    low, high, gaps = _survey_spectra(data_manager, scale, batch_size)
     typical_gap = float(STEP_RULES.get(binfun, np.nanmean)(gaps))
     # In this order the finest step is also taken if no gap could be measured (NaN).
     step = max(scale.finest, scale.nearest_multiple(typical_gap))
@@ -285,7 +282,7 @@ def reference_computer(
     _warn_about_narrow_tolerance(given, automatic, step, scale)
 
     grid_mz, grid_counts = _gather_on_grid(
-        data_manager, scale.grid(low, high, step), float(tolerance), scale, batch_size, max_threads
+        data_manager, scale.grid(low, high, step), float(tolerance), scale, batch_size
     )
     reference, counts = compute.join_close_peaks_jit(
         grid_mz, grid_counts, float(tolerance), scale.relative

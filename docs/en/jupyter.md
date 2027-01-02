@@ -377,7 +377,7 @@ seg = SegmentationPipeline(
 
 ### 6.2 Run UMAP and KMeans
 
-When using this function for the first time, you can start with the default parameters:
+Pass `show=True` to display the KMeans image in the notebook while using the default clustering parameters.
 
 ```python
 result = seg.run_umap_kmeans(show=True)

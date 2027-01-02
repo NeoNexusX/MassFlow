@@ -24,7 +24,7 @@ assignees: ""
 ## 环境信息
 - 操作系统：例如 `macOS 14.x` / `Ubuntu 22.04`
 - Python 版本：例如 `3.10`
-- MassFlow 版本/commit：例如 `v0.1.5` 或提交哈希
+- MassFlow 版本/commit：例如 `v0.2.0` 或提交哈希
 - 安装方式：`pip` / 源码 / 其他
 - 相关依赖版本：如 `h5py`, `numpy`, `pandas` 等
 - 数据规模/样本：如 `imzML 文件大小/谱数量`（如可公开请附示例）

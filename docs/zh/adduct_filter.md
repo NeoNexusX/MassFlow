@@ -10,7 +10,7 @@
 
 ## 概述
 
-加合物过滤用于在对齐后的共享 *m/z* 轴上寻找可能来自同一中性分子的不同离子形式，并结合 MSI 像素强度的空间相关性确认候选关系。确认后的每个加合物组保留总强度最高的代表峰，删除其余非受保护峰。
+加合物过滤用于在对齐后的共享 *m/z* 轴上寻找可能来自同一中性分子的不同离子形式，并结合 MSI 像素强度的空间相关性确认候选关系。在预处理流程中调用时，会删除加合物峰并写出过滤后的数据；单独调用辅助函数时，默认只给出报告，设置 `remove=True` 才会删除。每个确认的加合物组保留总强度最高的代表峰，删除其余非受保护峰。
 
 该实现不是简单的固定 *m/z* 差值过滤：
 
@@ -43,7 +43,7 @@ massflow.preprocess.api.PreprocessorAPI.filter_peaks_by_adducts(
 ) -> Self
 ```
 
-- 功能：查找并过滤可能来自同一种化合物的加合物峰。在每个确认的加合物组中，程序会保留一个代表峰，并删除其他未受保护的重复峰。
+- 功能：查找可能来自同一种化合物的加合物峰，保留每组的代表峰，删除其他未受保护的峰，并写出过滤后的数据。
 - 参数：
   - `polarity`：正离子或负离子规则表。该参数必须与实验采集时使用的离子模式一致。离子模式设置错误会导致使用错误的加合物规则。
   - `ppm`：中性质量聚类的相对容差部分，默认 `5.0`。输入必须为正数。
@@ -212,7 +212,19 @@ filtered_dm = apply_adduct_annotations(
 1. `plot_adduct_filter` 计算加合物关系，并生成预览图和 CSV 报告，但不立即修改数据。
 2. `apply_adduct_annotations` 将已经检查过的注释结果应用到原数据中，生成过滤后的 imzML 文件。
 
-辅助函数 `massflow.preprocess.helper.adduct_filter_helper.filter_peaks_by_adducts` 默认也不改动数据，只在设置了 `report_path` 时写出报告；`remove=True` 时才删除峰，`Preprocessor.filter_peaks_by_adducts` 使用的就是这种方式。
+只需要报告时，可以调用辅助函数 `filter_peaks_by_adducts`。它默认不改动数据，并返回传入的数据管理器：
+
+```python
+from massflow.preprocess.helper.adduct_filter_helper import filter_peaks_by_adducts
+
+filter_peaks_by_adducts(
+    aligned_dm,
+    polarity="positive",
+    report_path="reports/adduct_filter.csv",
+)
+```
+
+设置 `remove=True` 时，还会删除这些峰，并返回包含过滤后数据的新数据管理器；`Preprocessor.filter_peaks_by_adducts` 始终使用这种方式。
 
 
 
@@ -314,17 +326,16 @@ correlation >= min_spatial_correlation
 
 ## CSV 报告
 
-报告中的每一行代表一条删除证据，包含：
+每行对应一个拟移除的加合物峰，仅包含四列：
 
-- 代表峰、被删除峰和支持峰的索引、*m/z* 与加合物规则名称；
-- 中性质量、中性质量跨度和 *m/z* 差；
-- 空间相关系数及其阈值；
-- 候选关系数、通过阈值的关系数和唯一删除峰数；
-- 极性、`ppm`、`mzabs`、`require_quasi` 和 `batch_size`。
+| representative_mz | adduct_mz | representative_adduct | adduct |
+|---|---|---|---|
+| 501.007276 | 522.989218 | [M+H]+ | [M+Na]+ |
+| 501.007276 | 538.963158 | [M+H]+ | [M+K]+ |
 
-同一个被删除峰可能具有多条支持证据，`summary_evidence` 标记是否为当前删除结果的主要证据。
+`representative_mz` 是过滤时保留的代表峰，`adduct_mz` 是拟移除的峰，后两列分别是它们的加合物形式。代表峰是总强度最高的峰，因此不一定是 `[M+H]+`。
 
-![image-20260806211929916](https://official-oss.oss-cn-hongkong.aliyuncs.com/docs/image-20260806211929916.png_view)
+同一个峰存在多条关系时，只列出空间相关系数最高的一条。没有匹配时，报告只有表头。完整的注释（包括中性质量、支持峰和相关系数）由 `compute_adduct_annotations` 返回。
 
 
 ## 错误处理

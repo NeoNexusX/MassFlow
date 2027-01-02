@@ -166,13 +166,10 @@ plot_spectrum(
 Additional comparison information is also generated:
 
 - `Range`: The *m/z* range of the `base` mass spectrum;
-- `Correlation`: The Pearson correlation coefficient between the two spectral intensity sequences;
-- `TIC ratio`: Total intensity of `target` / Total intensity of `base`;
 - `SNR orig`: Signal-to-noise ratio of `base`;
-- `SNR den`: Signal-to-noise ratio of `target`;
-- `SNR improvement`: `target SNR / base SNR`.
+- `SNR den`: Signal-to-noise ratio of `target`.
 
-These values refer to the complete spectra, not only to `mz_range`. `Correlation` and `TIC ratio` compare the two spectra point by point over the length of the shorter one. They are therefore only meaningful when both spectra have the same *m/z* positions, for example before and after noise reduction. If one of the spectra has no more than 5 data points, this information is omitted.
+If `mz_range` is set, only the data points in this range are used. If one of the spectra has no more than 5 data points there, this information is omitted.
 
 ![Snipaste_2026-08-11_20-45-03](https://official-oss.oss-cn-hongkong.aliyuncs.com/docs/Snipaste_2026-08-11_20-45-03.jpg_view)
 

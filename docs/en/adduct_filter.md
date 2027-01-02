@@ -10,7 +10,7 @@ Authors: Leqiang Dong, Jingwei Dong
 
 ## Overview
 
-Adduct filtering searches the aligned shared *m/z* axis for different ion forms that may originate from the same neutral molecule and uses spatial correlation of MSI pixel intensities to confirm candidate relationships. For each confirmed adduct group, the peak with the highest total intensity is retained as the representative peak, while the remaining unprotected peaks are removed.
+Adduct filtering searches the aligned shared *m/z* axis for different ion forms that may originate from the same neutral molecule and uses spatial correlation of MSI pixel intensities to confirm candidate relationships. In a preprocessing pipeline, the filter removes the adduct peaks and writes the filtered data. The helper function only reports them unless `remove=True` is set. In each confirmed group, the peak with the highest total intensity is retained, and the remaining unprotected peaks are removed.
 
 This implementation is not a simple fixed *m/z* difference filter:
 
@@ -43,7 +43,7 @@ massflow.preprocess.api.PreprocessorAPI.filter_peaks_by_adducts(
 ) -> Self
 ```
 
-- Function: finds and filters adduct peaks that may originate from the same compound. In each confirmed adduct group, the program retains one representative peak and removes other unprotected duplicate peaks.
+- Function: finds adduct peaks that may originate from the same compound, retains the representative peak of each group, removes the other unprotected peaks, and writes the filtered data.
 - Parameters:
   - `polarity`: positive-ion or negative-ion rule table. This parameter must match the ionization mode used during experimental acquisition. An incorrect polarity setting causes the wrong adduct rules to be used.
   - `ppm`: relative tolerance component for neutral-mass clustering, default `5.0`. The input must be positive.
@@ -215,7 +215,19 @@ This process has two steps:
 1. `plot_adduct_filter` calculates adduct relationships and generates a preview figure and CSV report without modifying the data immediately.
 2. `apply_adduct_annotations` applies the reviewed annotation result to the original data and generates the filtered imzML file.
 
-The helper function `massflow.preprocess.helper.adduct_filter_helper.filter_peaks_by_adducts` also leaves the data unchanged by default: it only writes the report if `report_path` is set. Peaks are removed only with `remove=True`, which is what `Preprocessor.filter_peaks_by_adducts` uses.
+If you only need the report, call the helper function `filter_peaks_by_adducts`. By default, it leaves the data unchanged and returns the data manager you passed in:
+
+```python
+from massflow.preprocess.helper.adduct_filter_helper import filter_peaks_by_adducts
+
+filter_peaks_by_adducts(
+    aligned_dm,
+    polarity="positive",
+    report_path="reports/adduct_filter.csv",
+)
+```
+
+With `remove=True`, it also removes the peaks and returns a new data manager with the filtered data. `Preprocessor.filter_peaks_by_adducts` always works this way.
 
 
 
@@ -317,17 +329,16 @@ are considered sufficiently correlated in space. A candidate neutral-mass group 
 
 ## CSV Report
 
-Each row in the report represents one piece of evidence supporting a deletion and includes:
+Each row represents one adduct peak proposed for removal and contains four columns:
 
-- indices, *m/z* values, and adduct-rule names for the representative peak, removed peak, and supporting peak;
-- neutral mass, neutral-mass span, and *m/z* difference;
-- spatial correlation coefficient and its threshold;
-- number of candidate relationships, number of relationships passing the threshold, and number of unique removed peaks;
-- polarity, `ppm`, `mzabs`, `require_quasi`, and `batch_size`.
+| representative_mz | adduct_mz | representative_adduct | adduct |
+|---|---|---|---|
+| 501.007276 | 522.989218 | [M+H]+ | [M+Na]+ |
+| 501.007276 | 538.963158 | [M+H]+ | [M+K]+ |
 
-The same removed peak may have multiple supporting pieces of evidence. `summary_evidence` indicates whether a row is the main evidence for the current deletion result.
+`representative_mz` is the peak that is retained when filtering, and `adduct_mz` is the peak proposed for removal. The other two columns contain their adduct forms. The representative peak is the one with the highest total intensity, so it is not always `[M+H]+`.
 
-![image-20260806211929916](https://official-oss.oss-cn-hongkong.aliyuncs.com/docs/image-20260806211929916.png_view)
+If a peak belongs to several relationships, only the one with the highest spatial correlation is listed. Without any matches, the report contains only the header. The complete annotations, including neutral masses, supporting peaks, and correlation coefficients, are returned by `compute_adduct_annotations`.
 
 
 ## Error Handling

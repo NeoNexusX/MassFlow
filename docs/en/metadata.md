@@ -114,11 +114,11 @@ with MSDataManagerImzML(filepath="data/example.imzML") as source_dm:
         target_dm.finalize()
 ```
 
-`MSDataManagerZarr.copy_meta()` accepts any spectrum manager as the source. `MSDataManagerImzML.copy_meta()` copies only from another imzML manager; for a different source, it logs a warning and copies nothing.
+`copy_meta()` accepts any spectrum manager as the source. If the formats differ, only the fields that both formats have are copied.
 
 `Preprocessor` takes care of all this for its own output.
 
 ## What Is Saved in Each Format
 
-- **Zarr** stores all single values as attributes of the `metadata` group and the mask, if there is one, as an array. The image size is taken from the metadata; if it is missing there, it is derived from the largest coordinates. Additional single values can be added to a finished file with `dm.add_metadata({"operator": "A"})` and, after the file has been opened again, read with `meta.get("operator")`.
+- **Zarr** stores all single values as attributes of the `metadata` group and the mask, if there is one, as an array. The image size is taken from the metadata; if it is missing there, it is derived from the largest coordinates. Additional single values can be added to a finished file with `dm.add_metadata({"operator": "A"})` and, after the file has been opened again, read with `meta.get("operator")`. See [MassFlow MSI Zarr Schema](./zarr_schema.md).
 - **imzML** stores the image size (the largest coordinates that were written), the spectrum type, the storage type, and the scan settings. The pixel size, the position offset, and the instrument model are **not** written. If you need them later, save the result as Zarr or keep the original file.

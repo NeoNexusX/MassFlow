@@ -59,9 +59,9 @@ Names of methods start with a verb:
 | `intensity`, `intensity_flat` | Intensities; `_flat` means that the values of several spectra follow one another |
 | `lengths` | Number of points in each spectrum |
 | `coordinates` | Pixel coordinates in the order `x, y, z` |
-| `batch_size`, `max_threads`, `temp_dir`, `output_path` | Batch size, number of threads, folder for temporary files, path of the result |
+| `batch_size`, `temp_dir`, `output_path` | Batch size, folder for temporary files, path of the result |
 
-The order of these arguments is not the same everywhere. For example, `MSDataManagerImzML.add_spectrum()` takes `mz, intensity, coordinates`, while the low-level `MSIZarrWriter.add_spectrum()` takes `intensity, coordinates, mz`. Check the signature or pass the arguments by name.
+The order of these arguments is not the same everywhere. For example, the batch generators return `mz, intensity, lengths, coordinates`, while `write_flat_batch()` takes `intensity_flat, lengths, coordinates, mz_axis`. Check the signature or pass the arguments by name.
 
 ## Metadata Fields
 
@@ -69,7 +69,7 @@ Fields have no prefix: `meta.pixel_size_x`, `meta.continuous`, `meta.profile_spe
 
 ## Names in Files
 
-- **Zarr:** The groups are named `metadata`, `axes`, `spectra`, `ion_image`, and `stats`. The arrays are named `intensity`, `offsets`, `coordinates`, `mz`, `mask`, `mean_spectrum`, `tic`, and `rms`.
+- **Zarr:** The groups are named `metadata`, `axes`, `spectra`, `ion_image`, and `stats`. The arrays are named `intensity`, `offsets`, `coordinates`, `mz`, `mask`, `mean_spectrum`, `tic`, and `rms`. See [MassFlow MSI Zarr Schema](./zarr_schema.md).
 - **H5:** The datasets are named `mz_axis`, `coordinates`, and `ion_images`. The attributes `width`, `height`, `n_ions`, and `n_pixels` describe the dimensions.
 - **Storage type:** `continuous` means that all spectra share one *m/z* axis; `processed` means that each spectrum has its own.
 - **File access:** Managers that can write use `mode="r"` or `mode="w"`.

@@ -22,13 +22,12 @@ A total ion current image (TIC image) sums all intensities in each pixel spectru
 This module can directly read:
 
 - imzML data: `MSDataManagerImzML`;
+- MassFlow spectra Zarr data: `MSDataManagerZarr`;
 - MassFlow Binary ion-image data: `IonImageDataManagerBinary`;
 - MassFlow H5 ion-image data: `IonImageDataManagerH5`;
 - MassFlow ion-image Zarr data: `IonImageDataManagerZarr`.
 
-Spectra Zarr data (`MSDataManagerZarr`) are not supported by these functions.
-
-For imzML data, all pixels may share the same *m/z* array, or each pixel may store its own peak list. The latter is commonly referred to as `processed` data in file metadata. For this type of data, the program searches for the target *m/z* separately in each spectrum.
+In imzML and spectra Zarr data, all pixels may share the same *m/z* array, or each pixel may store its own peak list. The latter is commonly referred to as `processed` data in file metadata. For this type of data, the program searches for the target *m/z* separately in each spectrum.
 
 
 
@@ -42,7 +41,6 @@ massflow.tools.plot_ion_image.read_ion_image(
     *,
     mz: float | None = None,
     batch_size: int = 256,
-    max_threads: int = 2,
     mz_tolerance: float | None = None,
 ) -> numpy.ndarray
 ```
@@ -52,12 +50,11 @@ massflow.tools.plot_ion_image.read_ion_image(
 - Parameters:
   - `data_manager`: the opened dataset.
   - `mz`: target *m/z*; this parameter is required.
-  - `batch_size`: number of spectra read per imzML batch, default `256`. Increasing it may improve reading speed but also increases memory usage.
-  - `max_threads`: maximum number of threads used for imzML reading, default `2`. The value must be at least `2`, or `0` to use the setting of the data manager. The ion-image formats ignore it.
-  - `mz_tolerance`: absolute range on each side of the target *m/z*. When set as `None`, only the single position closest to the target value is read. When a value is provided, all intensities within the range are summed. This parameter must be non-negative.
+  - `batch_size`: number of spectra read per batch from imzML or spectra Zarr data, default `256`. Increasing it may improve reading speed but also increases memory usage. The ion-image formats ignore it.
+  - `mz_tolerance`: absolute range on each side of the target *m/z*. With `None` (default), only the position closest to the target value is read, and only if it is no more than 10 ppm away. When a value is provided, all intensities within the range are summed. This parameter must be non-negative.
 - Output:
   - a two-dimensional matrix with shape “image height × image width”;
-  - unacquired positions are usually `0`.
+  - unacquired positions and pixels without a matching peak are `0`. If the whole image is `0`, a warning is logged.
 
 ### plot_ion_image
 
@@ -67,7 +64,6 @@ massflow.tools.plot_ion_image.plot_ion_image(
     *,
     mz: float | None = None,
     batch_size: int = 256,
-    max_threads: int = 2,
     mz_tolerance: float | None = None,
     output_path: str | Path | None = None,
     show: bool = True,
@@ -83,7 +79,7 @@ massflow.tools.plot_ion_image.plot_ion_image(
 
 - Function: reads the target *m/z* and plots an ion image.
 - Parameters:
-  - `mz`, `batch_size`, `max_threads`, `mz_tolerance`: same as in `read_ion_image`.
+  - `mz`, `batch_size`, `mz_tolerance`: same as in `read_ion_image`.
   - `output_path`: image output path. When specified, the parent directory is created automatically and the image is saved.
   - `show`: whether to display the image. For batch scripts, `False` is recommended.
   - `dpi`: image resolution, default `300`.
@@ -130,7 +126,6 @@ massflow.tools.plot_ion_image.read_tic_image(
     data_manager,
     *,
     batch_size: int = 256,
-    max_threads: int = 2,
 ) -> numpy.ndarray
 ```
 
@@ -145,7 +140,6 @@ massflow.tools.plot_ion_image.plot_tic_image(
     data_manager,
     *,
     batch_size: int = 256,
-    max_threads: int = 2,
     output_path: str | Path = "./tic_image_output/tic_image.png",
     save_image: bool = True,
     save_matrix: bool = False,
@@ -199,7 +193,7 @@ Example TIC output:
 
 ### Reading MassFlow Ion-Image Formats
 
-When data have already been saved as Binary, H5, or ion-image Zarr, there is no need to call `load_head_data()`. For imzML data, the functions on this page call it themselves if it has not been called yet.
+When data have already been saved as Binary, H5, or ion-image Zarr, there is no need to call `load_head_data()`. For imzML and spectra Zarr data, the functions on this page call it themselves if it has not been called yet.
 
 ```python
 from massflow.data_manager import IonImageDataManagerZarr
@@ -231,11 +225,11 @@ h5_dm = IonImageDataManagerH5(filepath="data/example.h5", mode="r")
 
 ```mermaid
 graph TD
-  A["Open imzML or ion-image-format data"] --> B["Read pixel coordinates and intensities"]
+  A["Open spectra or ion-image data"] --> B["Read pixel coordinates and intensities"]
   B --> C{"Which image should be plotted?"}
   C -->|TIC image| D["Sum all intensities for each pixel"]
   C -->|Target ion image| E{"Is mz_tolerance set?"}
-  E -->|No| F["Select the m/z closest to the target"]
+  E -->|No| F["Select the closest m/z within 10 ppm"]
   E -->|Yes| G["Sum all intensities within the target range"]
   D --> H["Assemble a 2D matrix using pixel coordinates"]
   F --> H
@@ -255,8 +249,8 @@ mz_tolerance=None
 The program selects the *m/z* position closest to the target value:
 
 - for data with a shared *m/z* axis, the same nearest position is used for the entire dataset;
-- for processed imzML data, each spectrum searches independently for its own nearest position;
-- even if the nearest position is far from the target value, the program does not reject it automatically. Users should check the actual *m/z* axis and the instrument mass error first.
+- for processed data, each spectrum searches independently for its own nearest position;
+- a position is only used if it is no more than 10 ppm away from the target value. Pixels without such a position are set to `0`. If this applies to the whole image, a warning is logged; check the target value and the actual *m/z* axis, or set `mz_tolerance`.
 
 ### With `mz_tolerance`
 
@@ -273,7 +267,7 @@ The program sums intensities in the following range:
 
 The boundaries are included. If multiple *m/z* positions fall inside the range, their intensities are summed. If no positions fall inside the range, the result is `0`.
 
-`mz_tolerance` uses absolute *m/z* units. The current function does not provide a ppm option. If your experimental method uses ppm, convert it to an absolute range around the target *m/z* first.
+`mz_tolerance` uses absolute *m/z* units. To use ppm, convert the value first: at *m/z* 500, 10 ppm correspond to `0.005`.
 
 ### How to Choose the Tolerance
 
@@ -286,6 +280,7 @@ The boundaries are included. If multiple *m/z* positions fall inside the range, 
 
 - Error `"'mz' is required"`: no `mz` value was provided when calling an ion-image function.
 - No pixels are read: check the file contents, `target_locs`, and whether the data were opened successfully.
+- Warning `"Ion image is all zeros"`: there is no peak within the tolerance. Check the target *m/z* or use a larger `mz_tolerance`.
 - The image is almost entirely black: try lowering the upper `percentiles` value and check whether the target *m/z* exists.
 - Large regions are saturated: increase the upper `percentiles` value or check for extremely high-intensity pixels.
 
@@ -293,6 +288,7 @@ The boundaries are included. If multiple *m/z* positions fall inside the range, 
 
 - [`tools/plot_ion_image.py`](https://github.com/NeoNexusX/MassFlow/blob/main/src/massflow/tools/plot_ion_image.py): public functions for ion-image and TIC loading and plotting
 - [`data_manager/ms_data_manager_imzml.py`](https://github.com/NeoNexusX/MassFlow/blob/main/src/massflow/data_manager/ms_data_manager_imzml.py): imzML data loading
+- [`data_manager/ms_data_manager_zarr.py`](https://github.com/NeoNexusX/MassFlow/blob/main/src/massflow/data_manager/ms_data_manager_zarr.py): spectra Zarr data loading
 - [`data_manager/ion_image_data_manager_binary.py`](https://github.com/NeoNexusX/MassFlow/blob/main/src/massflow/data_manager/ion_image_data_manager_binary.py): Binary ion-image data
 - [`data_manager/ion_image_data_manager_h5.py`](https://github.com/NeoNexusX/MassFlow/blob/main/src/massflow/data_manager/ion_image_data_manager_h5.py): H5 ion-image data
 - [`data_manager/ion_image_data_manager_zarr.py`](https://github.com/NeoNexusX/MassFlow/blob/main/src/massflow/data_manager/ion_image_data_manager_zarr.py): ion-image Zarr data

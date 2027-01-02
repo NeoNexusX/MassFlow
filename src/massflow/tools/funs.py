@@ -7,6 +7,22 @@ import numpy as np
 def is_valid_file(path):
     return os.path.exists(path) and os.path.getsize(path) > 0
 
+def is_zero_based(coordinates: np.ndarray) -> bool:
+    """Return whether the pixel coordinates of a whole image start at 0.
+
+    imzML coordinates start at 1, but some programs write them from 0. A 0 in
+    the x or y column marks all of them as zero-based.
+    """
+    xy = np.asarray(coordinates)[:, :2]
+    return bool(xy.size) and (int(xy[:, 0].min()) == 0 or int(xy[:, 1].min()) == 0)
+
+def zero_based_xy(coordinates: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return the x and y columns of the pixel coordinates of a whole image, counted from 0."""
+    xy = np.asarray(coordinates)[:, :2].astype(np.int64, copy=False)
+    if not is_zero_based(xy):
+        xy = xy - 1
+    return xy[:, 0], xy[:, 1]
+
 def dispatch_with_supported_kwargs(func: Callable[..., Any], **kwargs: Any) -> np.ndarray:
     """Dispatch to function with only supported kwargs."""
     supported = signature(func).parameters
@@ -67,3 +83,18 @@ def lengths_to_offsets(lengths: np.ndarray) -> np.ndarray:
     for i in range(n):
         offsets[i + 1] = offsets[i] + lengths[i]
     return offsets
+
+
+# Known massflow data file suffixes, matched case-insensitively
+KNOWN_DATA_SUFFIXES = (".imzml", ".ibd", ".zarr")
+
+def strip_known_suffix(path) -> str:
+    """Strip a known data suffix (.imzML/.ibd/.zarr, case-insensitive) from the
+    end of a path. Paths without a known suffix are returned unchanged, so dots
+    inside a filename (e.g. ``sample.v2``) are never touched."""
+    p = str(path)
+    lower = p.lower()
+    for suffix in KNOWN_DATA_SUFFIXES:
+        if lower.endswith(suffix):
+            return p[: -len(suffix)]
+    return p

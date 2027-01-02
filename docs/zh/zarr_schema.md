@@ -1,6 +1,6 @@
 # MassFlow MSI Zarr 格式规范
 
-版本：`1.1`
+版本：`1.1`。英文版见 [Zarr Schema](/zarr_schema)。
 
 ## 1. 文件结构
 
@@ -184,7 +184,9 @@ shape/dtype 直接推导的属性，避免形成不一致的第二事实来源�
   `offsets[0] == 0`、`offsets[i+1] >= offsets[i]`、`offsets[-1] == len(intensity)`。
 
 即使所有行等长，`offsets` 也必须落盘，使 reader 永远使用同一条行切片路径。
-空行由相等的相邻 offset 表达；reader 可以读取空行，writer 拒绝写入没有数据点的谱图，并抛出 `ValueError`。
+空行由相等的相邻 offset 表达。processed 数据可以包含没有数据点的谱图；continuous 数据每一行的长度都必须等于共享 m/z 轴的长度，否则抛出 `ValueError`。
+
+`intensity` 和 `spectra/mz` 分块保存，其余数组都很小，各自保存为一个数据块。
 
 #### `/ion_image`
 
@@ -365,7 +367,7 @@ rms[p] = sqrt(sum(spectra 的第 p 行的 intensity ** 2) / spectrum_length[p])
 
 第 `p` 个元素对应 `axes/coordinates[p]`，顺序与 `stats/tic` 完全一致。
 continuous 模式下 `spectrum_length[p]` 等于共享 m/z 轴长度；processed 模式下取
-`spectra/offsets[p + 1] - spectra/offsets[p]`。RMS 在批写入阶段与 TIC 一起计算，
+`spectra/offsets[p + 1] - spectra/offsets[p]`。空的 processed 谱约定 TIC=RMS=0。RMS 在批写入阶段与 TIC 一起计算，
 finalize 时不重读完整 intensity。
 
 ---
