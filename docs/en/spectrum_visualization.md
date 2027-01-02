@@ -35,6 +35,7 @@ massflow.tools.plot.plot_spectrum(
     dpi=300,
     colors=None,
     line_width=None,
+    marker_size=None,
     plot_mode=None,
     mz_range=None,
     intensity_range=None,
@@ -60,6 +61,8 @@ massflow.tools.plot.plot_spectrum(
   - `colors`: Sets the colors of the mass spectra. The default is `None`, which means the program's default color scheme is used. Other colors can be specified when needed. For example, to change the color to red, set `colors="red"`. A list such as `["red", "blue"]` sets the colors of `base` and `target`.
 
   - `line_width`: Sets the line width. The default width is `1.5`, which is usually sufficient. To change it, pass a list: `[2.0]` for all spectra, or `[1.0, 2.0]` for `base` and `target`. This parameter only affects the plot appearance; it does not alter the mass spectrometry data.
+
+  - `marker_size`: Sets the size of the dots on top of the stems in stem plots. The default size is `3.0`. To change it, pass a list in the same way as for `line_width`; `[0.0]` removes the dots, which keeps dense spectra readable.
 
   - `plot_mode`: Sets the plotting mode. Continuous line plots `"line"` and stem plots `"stem"` are supported. The default is `"line"`, which is also used for any other value.
     When comparing two spectra, different plotting modes can also be specified separately. For example, `["line", "stem"]` means that the first spectrum is displayed as a continuous line plot and the second as a stem plot.

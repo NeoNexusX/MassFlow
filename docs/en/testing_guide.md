@@ -79,7 +79,7 @@ Finally, **correctness of results**. Judging whether the code runs correctly dep
 
 | Topic | Files in `tests/` |
 | --- | --- |
-| Reading and writing spectra | `test_read.py`, `test_swap.py`, `test_ms_data_manager_zarr.py`, `test_export_imzml.py` |
+| Reading and writing spectra | `test_read.py`, `test_swap.py`, `test_ms_data_manager_zarr.py`, `test_export_imzml.py`, `test_meta_data.py` (metadata) |
 | Preprocessing of spectra | `test_baseline.py`, `test_noise_reduction.py`, `test_normalization.py`, `test_est.py` (noise estimation) |
 | Peak picking and alignment | `test_peak_kernels.py` (also baseline, noise estimation, and normalization), `test_peak_pick.py`, `test_peak_alignment.py` |
 | Peak filtering | `test_isotope_filter.py`, `test_adduct_filter.py`, `test_peak_filter.py` (statistical and isotope filters) |
@@ -87,6 +87,7 @@ Finally, **correctness of results**. Judging whether the code runs correctly dep
 | Ion images | `test_ion_image_binary.py`, `test_ion_image_h5.py`, `test_ion_image_zarr.py`, `test_ion_image_dataloader_benchmark.py`, `test_plot_ion_image.py` |
 | UMAP and KMeans | `test_umap_kmeans.py` |
 | Utility functions | `test_tools.py` |
+| Agent skills | `test_agent_skills.py` checks that the skills only name tools and parameters that exist in mzorbit; it is skipped if mzorbit is not installed. `agent_evals/` measures which skill a request loads and is run by hand |
 
 ### Tests Without Example Data
 
@@ -95,7 +96,10 @@ The following files create their own small datasets and run in any checkout:
 ```bash
 pytest tests/test_peak_kernels.py tests/test_isotope_filter.py tests/test_adduct_filter.py
 pytest tests/test_ms_data_manager_zarr.py tests/test_numba_runtime.py tests/test_main_plot.py
+pytest tests/test_meta_data.py tests/test_agent_skills.py
 ```
+
+The tests of mzorbit do not need example data either. Install both packages with `uv sync --all-packages --extra mcp`, then run `pytest mzorbit/tests`.
 
 ### Tests With Example Data
 

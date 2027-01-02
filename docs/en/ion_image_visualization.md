@@ -123,6 +123,29 @@ Example ion-image output:
 
 ![img_20260808213124](https://official-oss.oss-cn-hongkong.aliyuncs.com/docs/img_20260808213124.jpg_view)
 
+### render_ion_gallery (Several Images in One Call)
+
+```python
+massflow.tools.plot_ion_image.render_ion_gallery(
+    data_manager,
+    mzs: Sequence[float],
+    output_dir: str | Path,
+    *,
+    mz_tolerance: float | None = None,
+    batch_size: int = 256,
+    max_threads: int = 2,
+    dpi: int = 200,
+    figsize: tuple[float, float] = (6, 5),
+    structure_only: bool = True,
+    cmap: str = "viridis",
+    percentiles: tuple[float, float] = (0, 95),
+) -> list[Path]
+```
+
+- Function: plots one ion image for each value in `mzs` and saves it in `output_dir`, for example as `ion_500.2000.png`. The folder is created automatically.
+- Parameters: the same as in `plot_ion_image`. By default, only the acquired region is shown, without axes, color bar, and title.
+- Output: the paths of the images, in the order of `mzs`.
+
 ### read_tic_image (Use When You Need the Numerical Matrix)
 
 ```python

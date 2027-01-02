@@ -8,8 +8,10 @@
 - 安装依赖与开发环境：
   ```bash
   # 确保已安装 uv
+  git submodule update --init
   uv sync --group dev
   ```
+  `uv.lock` 也包含子模块 `mzorbit` 的依赖。`mzorbit/` 目录为空时，`uv` 会把这些依赖从 `uv.lock` 中删掉，请不要提交这种改动。
 - 遵循[命名规范](./naming-conventions.md)与代码风格（`.pylintrc`）。
 - 完成任务后提交 PR，按照评审清单自检并请求评审。
 

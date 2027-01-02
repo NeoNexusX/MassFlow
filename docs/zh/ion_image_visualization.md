@@ -123,6 +123,29 @@ dm.close()
 
 ![img_20260808213124](https://official-oss.oss-cn-hongkong.aliyuncs.com/docs/img_20260808213124.jpg_view)
 
+### render_ion_gallery（一次绘制多张离子图）
+
+```python
+massflow.tools.plot_ion_image.render_ion_gallery(
+    data_manager,
+    mzs: Sequence[float],
+    output_dir: str | Path,
+    *,
+    mz_tolerance: float | None = None,
+    batch_size: int = 256,
+    max_threads: int = 2,
+    dpi: int = 200,
+    figsize: tuple[float, float] = (6, 5),
+    structure_only: bool = True,
+    cmap: str = "viridis",
+    percentiles: tuple[float, float] = (0, 95),
+) -> list[Path]
+```
+
+- 功能：为 `mzs` 中的每个值绘制一张离子图，保存到 `output_dir`，文件名例如 `ion_500.2000.png`。文件夹会自动创建。
+- 参数：与 `plot_ion_image` 相同。默认只显示实际采集区域，不带坐标轴、色条和标题。
+- 输出：各图片的路径，顺序与 `mzs` 一致。
+
 ### read_tic_image（需要数值矩阵时使用）
 
 ```python

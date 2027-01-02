@@ -20,6 +20,7 @@ from massflow.tools.plot_ion_image import (
     plot_tic_image,
     read_ion_image,
     read_tic_image,
+    render_ion_gallery,
 )
 
 CONTINUOUS_IMZML = Path("./data/example_continuous.imzML")
@@ -201,6 +202,23 @@ class TestPlotIonImage:
         ) as dm:
             with pytest.raises(ValueError, match="mz_tolerance must be non-negative"):
                 read_ion_image(dm, mz=100.0, mz_tolerance=-0.1)
+
+    def test_render_ion_gallery_writes_one_image_per_mz(self, tmp_path):
+        path = tmp_path / "gallery.iib"
+        with IonImageDataManagerBinary(filepath=path, mode="w", width=2, height=1, temp_dir=tmp_path) as dm:
+            dm.write_flat_batch(
+                intensity_flat=np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32),
+                lengths=np.array([2, 2], dtype=np.uint32),
+                coordinates=np.array([[1, 1, 1], [2, 1, 1]], dtype=np.uint32),
+                mz_axis=np.array([100.0, 200.0]),
+            )
+            dm.finalize()
+
+        with IonImageDataManagerBinary(filepath=path, mode="r") as dm:
+            paths = render_ion_gallery(dm, [100.0, 200.0], tmp_path / "gallery", dpi=50)
+
+        assert [image.name for image in paths] == ["ion_100.0000.png", "ion_200.0000.png"]
+        assert all(image.exists() for image in paths)
 
     def test_zarr_valid_region_mask_uses_canonical_one_based_coordinates(self):
         dm = object.__new__(IonImageDataManagerZarr)

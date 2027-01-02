@@ -225,5 +225,9 @@ logs/
 *.pymon
 *.benchmark
 *temp*/*
+*.codex
+.mcp.json
+codex.json
+opencode.json
 *.cpp
 .idea/

@@ -46,13 +46,12 @@ with MSDataManagerImzML(filepath="data/example.imzML") as dm:
 | `mask` | 形状为 `(height, width)` 的二维数组，有谱图的位置为 `1`，其余为 `0` |
 | `continuous`、`processed` | 所有谱图共享一条 *m/z* 轴，还是每条谱图有各自的 *m/z* 轴 |
 | `profile_spectrum`、`centroid_spectrum` | 谱图类型 |
-| `scan_type`、`scan_direction`、`line_scan_direction`、`scan_pattern` | 采集时的扫描设置 |
+| `scan_type`、`scan_direction`、`line_scan_direction`、`scan_pattern` | 采集时的扫描设置，用短名称表示，例如 `horizontal_line`、`flyback` |
 | `absolute_position_offset_x`、`absolute_position_offset_y` | 图像的位置偏移 |
-| `instrument_model` | 仪器型号 |
-| `ms1_spectrum`、`msn_spectrum` | 谱图的 MS 级别 |
+| `source`、`analyzer`、`detector` | 离子源、质量分析器和检测器，使用文件中的名称 |
+| `instrument_model` | 仪器型号，不会从 imzML 文件中读取 |
+| `ms1_spectrum`、`msn_spectrum` | 谱图的 MS 级别，从 imzML 文件中只读取 `ms1_spectrum` |
 | `spectrum_count_num` | 谱图数量，在写出 Zarr 文件时设置 |
-
-最后四行的字段只存在于 `MetaDataImzMl` 和 `MetaDataZarr` 中。
 
 `print(meta)` 会列出所有有值的字段，并在字段名前加上 `meta_`。在 Python 中访问时不带这个前缀：打印结果中的 `meta_pixel_size_x: 100.0` 对应 `meta.pixel_size_x`。数组只显示形状。
 
@@ -71,6 +70,13 @@ print(meta.to_dict())
 ```
 
 此外还支持 `items()`、`values()`、`len(meta)` 和迭代。
+
+字段还按照它们在 imzML 文件头中所属的部分分组。`sections()` 列出所有分组，`get_section()` 返回某一组中有值的字段。不属于任何部分的字段（例如 `name`）归入 `other` 组：
+
+```python
+print(meta.sections())
+print(meta.get_section("scanSettingsList"))
+```
 
 也可以直接创建元数据，例如在自己写文件时：
 
@@ -92,7 +98,7 @@ meta.continuous = True
 
 - `version` 必须大于 0，否则抛出 `ValueError`。
 - `mask` 必须是二维 NumPy 数组，否则抛出 `TypeError`。
-- 对存储方式标志、谱图类型标志和扫描设置赋值 `None` 会清除该值；对其他字段赋值 `None` 不起作用，原值会保留。
+- 对存储方式标志、谱图类型标志、扫描设置以及 `source`、`analyzer`、`detector` 赋值 `None` 会清除该值；对其他字段赋值 `None` 不起作用，原值会保留。
 
 ## 把元数据复制到输出
 
@@ -114,11 +120,11 @@ with MSDataManagerImzML(filepath="data/example.imzML") as source_dm:
         target_dm.finalize()
 ```
 
-`MSDataManagerZarr.copy_meta()` 可以从任意谱图管理器复制；`MSDataManagerImzML.copy_meta()` 只能从另一个 imzML 管理器复制，来源不同时只记录警告，不复制任何内容。
+`MSDataManagerZarr.copy_meta()` 可以从任意谱图管理器复制；`MSDataManagerImzML.copy_meta()` 只能从另一个 imzML 管理器复制，来源不同时只记录警告，不复制任何内容。用 `add_metadata()` 补充的信息不会被复制。
 
 使用 `Preprocessor` 时，输出的元数据由程序自动处理。
 
 ## 各格式保存的内容
 
 - **Zarr**：所有单值字段保存为 `metadata` 组的属性，如果有 `mask`，则保存为数组。图像尺寸取自元数据，元数据中没有时由最大坐标得出。对已经写好的文件，可以用 `dm.add_metadata({"operator": "A"})` 补充其他单值信息，重新打开文件后用 `meta.get("operator")` 读取。详见 [Zarr 格式规范](./zarr_schema.md)。
-- **imzML**：保存图像尺寸（即写入的最大坐标）、谱图类型、存储方式和扫描设置。像素大小、位置偏移和仪器型号**不会**写入文件。如果之后还需要这些信息，请把结果保存为 Zarr，或保留原始文件。
+- **imzML**：保存图像尺寸（即写入的最大坐标）、谱图类型、存储方式和扫描设置。像素大小、位置偏移和仪器信息**不会**写入文件。如果之后还需要这些信息，请把结果保存为 Zarr，或保留原始文件。

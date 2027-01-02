@@ -8,8 +8,10 @@ Welcome to contribute to MassFlow! This document provides a unified workflow and
 - Install dependencies and development environment:
   ```bash
   # Ensure uv is installed
+  git submodule update --init
   uv sync --group dev
   ```
+  `uv.lock` also covers the `mzorbit` submodule. While the `mzorbit/` folder is empty, `uv` removes those packages from `uv.lock`; do not commit that change.
 - Follow the [naming conventions](./naming-conventions.md) and the code style (`.pylintrc`).
 - After completing the task, submit a PR, self-check against the review checklist, and request a review.
 

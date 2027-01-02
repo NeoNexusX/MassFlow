@@ -83,7 +83,7 @@ benchmark 主要提供了一个代码运行时间的基准测试方法，包含�
 
 | 内容 | `tests/` 中的文件 |
 | --- | --- |
-| 谱图读写 | `test_read.py`、`test_swap.py`、`test_ms_data_manager_zarr.py`、`test_export_imzml.py` |
+| 谱图读写 | `test_read.py`、`test_swap.py`、`test_ms_data_manager_zarr.py`、`test_export_imzml.py`、`test_meta_data.py`（元数据） |
 | 谱图预处理 | `test_baseline.py`、`test_noise_reduction.py`、`test_normalization.py`、`test_est.py`（噪声估计） |
 | 峰提取和峰对齐 | `test_peak_kernels.py`（也包含基线、噪声估计和归一化）、`test_peak_pick.py`、`test_peak_alignment.py` |
 | 峰过滤 | `test_isotope_filter.py`、`test_adduct_filter.py`、`test_peak_filter.py`（统计过滤和同位素过滤） |
@@ -91,6 +91,7 @@ benchmark 主要提供了一个代码运行时间的基准测试方法，包含�
 | 离子图 | `test_ion_image_binary.py`、`test_ion_image_h5.py`、`test_ion_image_zarr.py`、`test_ion_image_dataloader_benchmark.py`、`test_plot_ion_image.py` |
 | UMAP 和 KMeans | `test_umap_kmeans.py` |
 | 工具函数 | `test_tools.py` |
+| 智能体技能 | `test_agent_skills.py` 检查技能文档提到的工具和参数在 mzorbit 中是否存在，没有安装 mzorbit 时跳过。`agent_evals/` 评估一条请求会加载哪个技能，需要手动运行 |
 
 ### 不需要示例数据的测试
 
@@ -99,7 +100,10 @@ benchmark 主要提供了一个代码运行时间的基准测试方法，包含�
 ```bash
 pytest tests/test_peak_kernels.py tests/test_isotope_filter.py tests/test_adduct_filter.py
 pytest tests/test_ms_data_manager_zarr.py tests/test_numba_runtime.py tests/test_main_plot.py
+pytest tests/test_meta_data.py tests/test_agent_skills.py
 ```
+
+mzorbit 的测试同样不需要示例数据。先用 `uv sync --all-packages --extra mcp` 安装两个包，再运行 `pytest mzorbit/tests`。
 
 ### 需要示例数据的测试
 

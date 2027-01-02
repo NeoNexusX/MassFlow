@@ -39,6 +39,7 @@ massflow.tools.plot.plot_spectrum(
     dpi=300,
     colors=None,
     line_width=None,
+    marker_size=None,
     plot_mode=None,
     mz_range=None,
     intensity_range=None,
@@ -64,6 +65,8 @@ massflow.tools.plot.plot_spectrum(
   - `colors`：设置质谱的颜色。默认 `None`，表示使用程序默认配色。如需修改颜色可以传入相应颜色，例如想改成红色可设置 `colors="red"`；传入 `["red", "blue"]` 这样的列表时，分别设置 `base` 和 `target` 的颜色。
 
   - `line_width`：设置线条宽度。默认宽度为 `1.5`，一般情况下保持默认即可。如需调整，须传入列表：`[2.0]` 作用于全部质谱，`[1.0, 2.0]` 分别作用于 `base` 和 `target`。该参数只影响绘图效果，不改变质谱数据。
+
+  - `marker_size`：设置棒状图中棒顶圆点的大小，默认为 `3.0`。调整时与 `line_width` 一样传入列表；设为 `[0.0]` 时不显示圆点，适合峰很密的质谱。
 
   - `plot_mode`：设置质谱的绘制方式。支持轮廓图 `"line"` 和棒状图 `"stem"`，默认为 `"line"`；其他取值也按 `"line"` 处理。
      比较两条质谱时，也可以分别指定绘图方式。例如 `["line", "stem"]` 表示第一条质谱使用轮廓图，第二条质谱使用棒状图。
